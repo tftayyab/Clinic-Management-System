@@ -156,31 +156,18 @@ else:
 ollama_model = os.getenv("OLLAMA_MODEL","qwen2.5:3b")
 run([ollama_bin,"pull",ollama_model])
 
-# Deterministic Vite config for Colab's HTTPS port proxy.
-# HMR WebSockets are disabled because Colab does not reliably tunnel Vite's
-# development WebSocket. HTTP preview still works; refresh after code changes.
+# Production preview avoids Vite HMR websocket connections through Colab's HTTPS proxy.
 vite_config = CLIENT / "vite.config.js"
 vite_config.write_text("""import {defineConfig} from 'vite';
 import react from '@vitejs/plugin-react';
-
+const proxy = {
+  '/api': { target: 'http://127.0.0.1:5000', changeOrigin: true },
+  '/speech': { target: 'http://127.0.0.1:8001', changeOrigin: true, rewrite: path => path.replace(/^\\/speech/, '') }
+};
 export default defineConfig({
   plugins: [react()],
-  server: {
-    host: '0.0.0.0',
-    port: 5173,
-    strictPort: true,
-    allowedHosts: true,
-    hmr: false,
-    watch: { usePolling: true, interval: 1000 },
-    proxy: {
-      '/api': { target: 'http://127.0.0.1:5000', changeOrigin: true },
-      '/speech': {
-        target: 'http://127.0.0.1:8001',
-        changeOrigin: true,
-        rewrite: path => path.replace(/^\\/speech/, '')
-      }
-    }
-  }
+  server: { host: '0.0.0.0', port: 5173, strictPort: true, allowedHosts: true, hmr: false, proxy },
+  preview: { host: '0.0.0.0', port: 5173, strictPort: true, allowedHosts: true, proxy }
 });
 """)
 
@@ -189,11 +176,11 @@ main_js = CLIENT / "src" / "main.jsx"
 if main_js.exists():
     js = main_js.read_text()
     old_api = "const api=axios.create({baseURL:'/api'});"
-    new_api = "const api=axios.create({baseURL:'/api'});api.interceptors.request.use(config=>{const saved=localStorage.getItem('token');config.headers=config.headers||{};if(saved)config.headers.Authorization=`Bearer ${saved}`;else delete config.headers.Authorization;return config;});"
+    new_api = "const api=axios.create({baseURL:'/api'});api.interceptors.request.use(config=>{const saved=localStorage.getItem('token');config.headers=config.headers||{};if(saved)config.headers['X-CarePilot-Token']=saved;else delete config.headers['X-CarePilot-Token'];return config;});"
     if old_api in js and "api.interceptors.request.use" not in js:
         js = js.replace(old_api, new_api, 1)
     old_auth = "api.defaults.headers.common.Authorization=token?`Bearer ${token}`:'';async function load(){if(!token)return;try{const r=await api.get('/bootstrap');setData(r.data)}catch(e){logout()}}useEffect(()=>{load()},[token]);async function signIn(e){e.preventDefault();try{const r=await api.post('/auth/login',login);localStorage.token=r.data.token;localStorage.user=JSON.stringify(r.data.user);setToken(r.data.token);setUser(r.data.user)}catch{alert('Login failed. Check the demo credentials.')}}function logout(){localStorage.clear();setToken('');setUser(null)}"
-    new_auth = "async function load(){if(!token)return;try{const r=await api.get('/bootstrap');setData(r.data)}catch(e){if(e.response?.status===401){logout()}else{console.error('Bootstrap request failed:',e.response?.status||e.message);}}}useEffect(()=>{load()},[token]);async function signIn(e){e.preventDefault();try{const r=await api.post('/auth/login',login);localStorage.setItem('token',r.data.token);localStorage.setItem('user',JSON.stringify(r.data.user));api.defaults.headers.common.Authorization=`Bearer ${r.data.token}`;setToken(r.data.token);setUser(r.data.user)}catch(e){alert(e.response?.data?.error||'Login failed. Check the demo credentials.')}}function logout(){localStorage.removeItem('token');localStorage.removeItem('user');delete api.defaults.headers.common.Authorization;setToken('');setUser(null)}"
+    new_auth = "async function load(){if(!token)return;try{const r=await api.get('/bootstrap');setData(r.data)}catch(e){if(e.response?.status===401){logout()}else{console.error('Bootstrap request failed:',e.response?.status||e.message);}}}useEffect(()=>{load()},[token]);async function signIn(e){e.preventDefault();try{const r=await api.post('/auth/login',login);localStorage.setItem('token',r.data.token);localStorage.setItem('user',JSON.stringify(r.data.user));api.defaults.headers.common['X-CarePilot-Token']=r.data.token;setToken(r.data.token);setUser(r.data.user)}catch(e){alert(e.response?.data?.error||'Login failed. Check the demo credentials.')}}function logout(){localStorage.removeItem('token');localStorage.removeItem('user');delete api.defaults.headers.common['X-CarePilot-Token'];setToken('');setUser(null)}"
     if old_auth in js:
         js = js.replace(old_auth, new_auth, 1)
     if "key={n}" not in js:
@@ -242,7 +229,8 @@ def launch(name, command, cwd, logfile):
 
 launch("api",["npm","start"],SERVER,"/content/carepilot-api.log")
 launch("speech",[sys.executable,"-m","uvicorn","app.main:app","--host","0.0.0.0","--port","8001"],SPEECH,"/content/carepilot-speech.log")
-launch("frontend",["npm","run","dev","--","--host","0.0.0.0","--port","5173","--strictPort"],CLIENT,"/content/carepilot-web.log")
+run(["npm","run","build"],cwd=CLIENT)
+launch("frontend",["npm","run","preview","--","--host","0.0.0.0","--port","5173","--strictPort"],CLIENT,"/content/carepilot-web.log")
 
 def wait_http(url, label, timeout=240):
     import urllib.request
@@ -282,4 +270,5 @@ display(HTML(f'''<h2>CarePilot AI services are running</h2>
 <p><b>Speech service:</b> <a href="{speech_url}" target="_blank">Open Whisper service</a></p>'''))
 print("Login: doctor@carepilot.demo / CarePilot123!")
 print("MongoDB: Atlas connection configured (URI hidden)")
+print("Frontend is served in production-preview mode: no Vite HMR websocket.")
 print("Logs: /content/carepilot-api.log · /content/carepilot-speech.log · /content/carepilot-web.log · /content/carepilot-ollama.log")

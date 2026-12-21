@@ -191,3 +191,29 @@ The Colab launcher now keeps a stable JWT signing secret in `/content/carepilot-
 - Vite HMR WebSockets are disabled for the Colab proxy; refresh the preview after frontend code changes.
 - Frontend dependencies are pinned and a production `npm run build` script is included.
 - A stale/invalid token is cleared on an actual 401 response; transient network errors are logged without deleting the session.
+
+
+## Google Colab frontend and login stability
+
+The Colab launcher builds the React app and serves the production preview on port
+5173 instead of using `vite dev`. This avoids the Vite HMR WebSocket tunnel, which
+Colab's HTTPS proxy may reject. Frontend API calls continue to use same-origin
+`/api` and `/speech` paths through the preview proxy.
+
+Authenticated API calls send the JWT in `X-CarePilot-Token`. The API accepts that
+header as well as standard Bearer authorization, avoiding possible reserved-header
+handling by hosted notebook proxies. Close old tabs and open the new frontend link
+after rerunning the complete Colab setup cell.
+
+
+## Google Colab frontend and login stability
+
+The Colab launcher builds the React app and serves the production preview on port
+5173 instead of using `vite dev`. This avoids the Vite HMR WebSocket tunnel, which
+Colab's HTTPS proxy may reject. Frontend API calls continue to use same-origin
+`/api` and `/speech` paths through the preview proxy.
+
+Authenticated API calls send the JWT in `X-CarePilot-Token`. The API accepts that
+header as well as standard Bearer authorization, avoiding possible reserved-header
+handling by hosted notebook proxies. Close old tabs and open the new frontend link
+after rerunning the complete Colab setup cell.
