@@ -32,3 +32,13 @@ The faster-whisper upstream installation guidance explicitly requires cuBLAS for
 ## Not verified here
 
 This environment has no access to the user's live Colab T4 runtime, so it cannot verify installation of the large NVIDIA wheels, real cuBLAS/cuDNN dynamic loading on that T4, the full faster-whisper GPU synthetic audio probe, or browser microphone capture. The updated Colab notebook performs those checks in the user's runtime and will use CPU INT8 if the CUDA libraries still cannot load.
+
+
+## Patcher regression checks
+
+- Applied to an original GitHub-style source snapshot with the original health response: passed.
+- Applied to a branch-variant health response with an additional field/format difference: passed.
+- Re-applied to the already-patched source: no changes; idempotency passed.
+- AST parse of patched FastAPI source: passed.
+- Notebook setup cell and standalone launcher match byte-for-byte: passed.
+- Original GitHub URL remains configured: passed.

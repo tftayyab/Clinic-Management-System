@@ -39,3 +39,8 @@ If the T4 CUDA runtime is not available, the launcher prints `CPU INT8 fallback`
 - Voice embeddings are private to the current Colab runtime and must be re-enrolled after a full runtime reset.
 - Voice matching is an estimate, not identity authentication. Doctors must review speaker labels and all clinical content.
 - Do not use demo credentials or unreviewed AI output with real patient records. Complete a security/privacy review before production use.
+
+
+## Patch compatibility
+
+The setup patcher now locates the FastAPI `health()` function and transcription exception handler using Python AST structure rather than exact source-text matching. It preserves existing FastAPI route decorators, supports already-edited health responses, and is idempotent when the setup cell is rerun.
