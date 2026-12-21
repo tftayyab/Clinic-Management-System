@@ -12,31 +12,24 @@ def run(cmd, **kwargs):
     print("+", cmd if isinstance(cmd, str) else " ".join(map(str, cmd)))
     return subprocess.run(cmd, check=True, **kwargs)
 
-repo = input("GitHub repository URL (optional; Enter to use/upload ZIP): ").strip()
-mongo = getpass("MongoDB Atlas URI (optional; Enter for local sample-data mode): ").strip()
+print("\nSTEP 1/2 — Choose the GitHub project to run")
+repo = os.getenv("CAREPILOT_REPO", "").strip() or input("Paste the GitHub repository URL: ").strip()
+if not repo:
+    raise ValueError("GitHub repository URL is required.")
+if not repo.startswith(("https://github.com/", "git@github.com:")):
+    raise ValueError("Please provide a valid GitHub repository URL.")
+
+print("\nSTEP 2/2 — Choose the MongoDB database")
+mongo = os.getenv("MONGODB_URI", "").strip() or getpass("Paste MongoDB Atlas URI (leave blank for local demo mode): ").strip()
 if mongo and not mongo.startswith(("mongodb://", "mongodb+srv://")):
     raise ValueError("MongoDB URI must begin with mongodb:// or mongodb+srv://")
 
-if repo:
-    target = CONTENT / "carepilot-source"
-    if target.exists(): shutil.rmtree(target)
-    run(["git", "clone", "--depth", "1", repo, str(target)])
-    ROOT = target
-else:
-    candidates = [CONTENT / "carepilot-upgraded", CONTENT / "carepilot-ai", CONTENT / "clinic-ai-prototype"]
-    ROOT = next((p for p in candidates if (p / "server" / "package.json").exists()), None)
-    if ROOT is None:
-        print("Upload your CarePilot project ZIP.")
-        uploaded = files.upload()
-        if not uploaded: raise RuntimeError("No project ZIP was uploaded.")
-        zip_name = next(iter(uploaded))
-        extract = CONTENT / "carepilot-extracted"
-        if extract.exists(): shutil.rmtree(extract)
-        extract.mkdir()
-        with zipfile.ZipFile(CONTENT / zip_name) as archive:
-            archive.extractall(extract)
-        ROOT = next((p for p in [extract, *extract.iterdir()] if (p / "server" / "package.json").exists()), None)
-        if ROOT is None: raise RuntimeError("Could not find server/package.json and client/package.json in the uploaded ZIP.")
+# Pull the selected GitHub repository fresh on every run.
+target = pathlib.Path(os.getenv("CAREPILOT_ROOT", str(CONTENT / "carepilot-source")))
+if target.exists():
+    shutil.rmtree(target)
+run(["git", "clone", "--depth", "1", repo, str(target)])
+ROOT = target
 
 ROOT = pathlib.Path(ROOT).resolve()
 SERVER, CLIENT, SPEECH = ROOT / "server", ROOT / "client", ROOT / "speech"
@@ -44,8 +37,34 @@ for required in [SERVER / "package.json", CLIENT / "package.json", SPEECH / "req
     if not required.exists(): raise FileNotFoundError(f"Required project file is missing: {required}")
 print("Project:", ROOT)
 
+# Colab uses a dynamic proxy hostname. Permit it in Vite's development server.
+# This is intentionally limited to the Colab/dev launcher, not a production config.
+vite_config = CLIENT / "vite.config.js"
+if not vite_config.exists():
+    vite_config = CLIENT / "vite.config.ts"
+if not vite_config.exists():
+    raise FileNotFoundError("Vite config not found in client/ (expected vite.config.js or vite.config.ts)")
+vite_text = vite_config.read_text()
+if "allowedHosts" not in vite_text:
+    # Add the option to the existing server object without replacing its proxy settings.
+    match = re.search(r"server\s*:\s*\{", vite_text)
+    if match:
+        pos = match.end()
+        vite_text = vite_text[:pos] + "\n    // Colab proxy uses a generated hostname.\n    allowedHosts: true," + vite_text[pos:]
+    else:
+        # If the config has no server block, add a minimal one to defineConfig.
+        match = re.search(r"defineConfig\s*\(\s*\{", vite_text)
+        if not match:
+            raise RuntimeError("Could not safely patch Vite config; add server.allowedHosts = true manually.")
+        pos = match.end()
+        vite_text = vite_text[:pos] + "\n  server: { host: '0.0.0.0', allowedHosts: true }," + vite_text[pos:]
+    vite_config.write_text(vite_text)
+    print("Patched Vite allowedHosts for the Colab proxy:", vite_config)
+else:
+    print("Vite allowedHosts already configured.")
+
 # System packages, FFmpeg and Node.js.
-run(["bash", "-lc", "apt-get update -qq && apt-get install -y -qq ffmpeg curl ca-certificates gnupg"])
+run(["bash", "-lc", "apt-get update -qq && apt-get install -y -qq ffmpeg curl ca-certificates gnupg zstd"])
 node_version = subprocess.run(["node", "--version"],capture_output=True,text=True)
 if node_version.returncode != 0 or int(re.sub(r"\D","",node_version.stdout)[:2] or 0) < 20:
     run(["bash", "-lc", "curl -fsSL https://deb.nodesource.com/setup_20.x -o /tmp/nodesource_setup.sh && bash /tmp/nodesource_setup.sh && apt-get install -y nodejs"])
@@ -71,18 +90,35 @@ print(f"Whisper: {whisper_model} / {whisper_device} / {whisper_compute}")
 run([sys.executable, "-m", "pip", "install", "--upgrade", "pip"])
 run([sys.executable, "-m", "pip", "install", "-r", str(SPEECH / "requirements.txt")])
 
-# Install Ollama. If the shell installer fails, use the official Linux binary archive.
+# Install Ollama. Prefer the official installer; use the current official .tar.zst
+# manual package as a fallback (the old .tgz URL is no longer the documented path).
 ollama_bin = shutil.which("ollama")
 if not ollama_bin:
-    installer = subprocess.run(["bash","-lc","curl -fsSL https://ollama.com/install.sh -o /tmp/ollama-install.sh && sh /tmp/ollama-install.sh"],capture_output=True,text=True)
+    installer = subprocess.run(
+        ["bash", "-lc", "curl -fsSL https://ollama.com/install.sh -o /tmp/ollama-install.sh && sh /tmp/ollama-install.sh"],
+        capture_output=True, text=True
+    )
     if installer.returncode != 0:
-        print("Ollama install script failed; attempting official binary archive.")
-        print((installer.stderr or installer.stdout)[-2500:])
-        archive = "/tmp/ollama-linux-amd64.tgz"
-        run(["bash","-lc",f"curl -fL --retry 3 https://ollama.com/download/ollama-linux-amd64.tgz -o {archive} && tar -C /usr -xzf {archive}"])
-    ollama_bin = shutil.which("ollama") or "/usr/bin/ollama"
+        print("Ollama install script failed; using the official Linux .tar.zst package.")
+        print("Installer output:\n", (installer.stderr or installer.stdout)[-2500:])
+        arch = subprocess.run(["dpkg", "--print-architecture"], capture_output=True, text=True, check=True).stdout.strip()
+        if arch not in ("amd64", "arm64"):
+            raise RuntimeError(f"Unsupported Ollama Linux architecture: {arch}")
+        package_url = f"https://ollama.com/download/ollama-linux-{arch}.tar.zst"
+        # Stream directly to tar; avoids stale .tgz links and validates HTTP errors.
+        fallback = subprocess.run(
+            ["bash", "-lc", f"set -o pipefail; curl -fL --retry 3 --retry-all-errors {package_url} | tar --zstd -xf - -C /usr"],
+            capture_output=True, text=True
+        )
+        if fallback.returncode != 0:
+            raise RuntimeError(
+                "Ollama installation failed. Official archive fallback also failed.\n"
+                f"URL: {package_url}\n{(fallback.stderr or fallback.stdout)[-3000:]}"
+            )
+    ollama_bin = shutil.which("ollama") or ("/usr/bin/ollama" if pathlib.Path("/usr/bin/ollama").exists() else "/usr/local/bin/ollama")
 if not pathlib.Path(ollama_bin).exists():
-    raise RuntimeError("Ollama binary was not installed. See the installer output above.")
+    raise RuntimeError("Ollama binary was not installed. Check the installer output above.")
+print("Ollama binary:", ollama_bin)
 ollama_log = open("/content/carepilot-ollama.log","w")
 existing = subprocess.run(["bash","-lc","curl -fsS http://127.0.0.1:11434/api/tags"],capture_output=True)
 ollama_proc = None
@@ -149,7 +185,12 @@ wait_http("http://127.0.0.1:8001/api/health","Whisper speech service",timeout=60
 wait_http("http://127.0.0.1:5173/","React frontend")
 print("Opening the Colab frontend proxy…")
 frontend_url = output.eval_js("google.colab.kernel.proxyPort(5173)")
-display(HTML(f'<h3>CarePilot AI is running</h3><p><a href="{frontend_url}" target="_blank" style="font-size:18px">Open CarePilot AI</a></p>'))
+api_url = output.eval_js("google.colab.kernel.proxyPort(5000)")
+speech_url = output.eval_js("google.colab.kernel.proxyPort(8001)")
+display(HTML(f'''<h2>CarePilot AI services are running</h2>
+<p><b>Frontend:</b> <a href="{frontend_url}" target="_blank">Open CarePilot AI</a></p>
+<p><b>Backend API:</b> <a href="{api_url}" target="_blank">Open Express API</a></p>
+<p><b>Speech service:</b> <a href="{speech_url}" target="_blank">Open Whisper service</a></p>'''))
 print("Login: doctor@carepilot.demo / CarePilot123!")
 print("MongoDB:", "Atlas" if mongo else "local JSON demo mode (persistent at server/data/carepilot-local.json)")
 print("Logs: /content/carepilot-api.log · /content/carepilot-speech.log · /content/carepilot-web.log · /content/carepilot-ollama.log")
