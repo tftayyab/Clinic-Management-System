@@ -1,0 +1,9 @@
+node_modules/
+client/dist/
+server/.env
+.env
+**/__pycache__/
+*.py[cod]
+*.log
+speech/.private/
+.carepilot-ai-private/

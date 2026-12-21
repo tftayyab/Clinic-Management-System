@@ -1,0 +1,5 @@
+# Optional ECAPA-TDNN voice-recognition package.
+# The Colab launcher installs it with --no-deps to avoid replacing its existing
+# torch / torchaudio / CUDA stack. Missing pure-Python dependencies are checked
+# separately by the launcher.
+speechbrain==1.1.0

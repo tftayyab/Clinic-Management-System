@@ -1,102 +1,153 @@
-# CarePilot AI — Urdu + English Medical Scribe Upgrade
+# CarePilot AI — existing clinic app with voice-based consultation
 
-This is an upgrade to the supplied React + Vite / Express / MongoDB / Ollama prototype. The existing dashboard, navigation, patient list, appointments, clinical assistant, lab reports, follow-ups, analytics, and English UI are retained.
+This package upgrades the supplied CarePilot AI React/Vite, Express, MongoDB,
+FastAPI, faster-whisper and Ollama project. The existing dashboard, Patients,
+Appointments, Clinical Assistant, Lab & Reports, Follow-ups and Analytics pages
+remain in place. AI Scribe is extended inside its existing page rather than
+replacing the application.
 
-## What changed
+## What's included
 
-- Replaced the English-only browser Web Speech API (`en-US`) with a separate Python FastAPI speech service powered by **faster-whisper**.
-- Automatic Whisper language detection; no language selector is shown. Urdu, English, and mixed-language speech are accepted. The transcript is kept in its recognized original language; note generation is instructed to produce English.
-- Added microphone permission handling, visible recording status, Stop Recording, live transcript editing, transcription errors, and final transcription before note generation.
-- Added a final full-recording pass after Stop.
-- Improved the Ollama prompt for English structured medical notes, attribution, uncertainty, and non-invention.
-- Notes still require the doctor to approve them before saving.
-- Kept local JSON persistence available for a separate local development setup. The Colab launcher now requires MongoDB Atlas and fails clearly rather than silently switching databases.
-- Replaced the brittle Colab launcher and added a notebook.
+### Recording and transcription fixes
 
-## Transcription behaviour: near-live, not word-by-word streaming
+- The Colab launcher runs `npm run build` and then `vite preview`. It does not
+  expose `vite dev` or a Vite HMR WebSocket.
+- The frontend sends speech requests through Express at `/api/speech/*`. Express
+  applies the existing JWT authentication guard and adds a private internal
+  service token before forwarding the request to FastAPI. That token is not
+  bundled into browser JavaScript and no direct speech-service link is shown.
+- The browser records independent eight-second MediaRecorder clips. Each clip
+  is stopped and finalized before upload, then clips are transcribed in a single
+  sequential queue and timestamped into one chronological transcript. Stop waits
+  for the final clip and the complete queue; a failed clip is retained in memory
+  for an explicit retry rather than silently omitted from the clinical note.
+- FFmpeg converts supported browser audio (WebM/Opus, WAV, MP3, M4A, MP4, OGG,
+  AAC, FLAC and other practical FFmpeg formats) into mono 16 kHz PCM WAV.
+- Empty, too-short, oversized, excessively long, incomplete, corrupt and
+  unsupported audio is rejected with a useful HTTP response. Temporary source
+  and normalized audio files are removed after processing.
+- Whisper continues automatic language detection; Urdu, English and mixed
+  language audio are not forced into English during transcription.
 
-The browser records with `MediaRecorder` and sends the accumulated recording to the speech service approximately every eight seconds. The transcript area is refreshed with the latest complete interim result, avoiding concatenating duplicate partial text. When recording stops, the browser sends the complete recording for a final pass.
+### Doctor voice enrollment and speaker labels
 
-This is **near-live progressive transcription**, not true low-latency token/word streaming. Each interim update reprocesses accumulated audio, so latency and compute cost grow during long consultations. For production-scale simultaneous sessions, consider replacing this endpoint with WhisperLiveKit or ScribeCrate Live WebSocket streaming.
+- AI Scribe includes an explicit doctor voice-enrollment step. It records about
+  10 seconds of the doctor's speech and creates an ECAPA-TDNN speaker embedding
+  using SpeechBrain (`speechbrain/spkrec-ecapa-voxceleb`).
+- Each authenticated doctor has a separate, identity-hashed embedding file under
+  `/content/carepilot-private` in Colab. It is not returned by an endpoint or
+  stored in MongoDB. It survives
+  service restarts within the same runtime, but a Colab runtime reset clears it
+  and the doctor must enroll again.
+- Whisper speech segments are compared against the enrolled doctor embedding.
+  Labels are `Doctor`, `Patient / other`, or `Uncertain`. Short segments,
+  unavailable models, missing enrollment and borderline matches are labelled
+  `Uncertain`; the app does not alternate speakers or guess from sentence
+  meaning.
+- A doctor can edit each segment and correct its speaker label.
+- Voice matching is an approximate speaker-recognition aid, not biometric
+  authentication and not a clinically validated diarization system. The
+  similarity thresholds are provisional and should be validated using the
+  clinic's microphones, speakers and acoustic conditions before any real use.
+  If SpeechBrain cannot load, transcription remains available but labels are
+  reported as `Uncertain`.
 
-## Architecture
+### Live consultation review
 
-```text
-React / Vite
-  ├── /api/*  ───────────────> Express :5000
-  │                              ├── MongoDB Atlas (optional)
-  │                              └── Local JSON file mode
-  │                              └── Ollama :11434 (English note generation)
-  └── /speech/* ──────────────> FastAPI :8001
-                                 └── faster-whisper + FFmpeg
-```
+- AI Scribe uses the existing patient database for patient selection.
+- Patient consent must be confirmed before consultation recording can start.
+  The UI explains that audio is sent to the application's speech service and
+  temporary audio is deleted after processing.
+- Transcription is near-live: each finalized clip is uploaded approximately
+  every eight seconds and appended to the chronological transcript. It is not
+  word-by-word streaming; each clip must finish Whisper inference before the UI
+  refreshes. A failed clip must be retried before note generation can proceed.
+- Stop Recording finalizes the complete audio, updates the transcript and
+  speaker segments, refreshes the clinical checklist and measurements, and
+  requests an English clinical note from the existing Ollama workflow.
+- The transcript, segment text, speaker labels, measurements and generated note
+  can be reviewed/edited. Saving is still an explicit doctor approval action.
 
-No browser Web Speech API is used. No language is forced to English.
+### Clinical checklist and measurements
 
-## GitHub research and selection
+- Patient speech can produce conservative clinical-assessment suggestions,
+  including temperature measurement for fever, respiratory assessment for
+  breathing difficulty and headache assessment for headache statements.
+- The existing Ollama model can add suggestions. Each AI suggestion must include
+  an exact phrase from the patient's transcript; suggestions are deduplicated
+  and unsafe diagnosis/prescription/order wording is filtered.
+- If Ollama is unavailable, the built-in conservative rule set remains active.
+- Each action shows the patient statement that triggered it. The doctor can
+  mark it completed or dismiss it.
+- Doctor speech may create a *completion candidate*, but the app never marks an
+  action completed automatically. The doctor must press **Confirm completed**.
+- Temperature, blood pressure, pulse and oxygen saturation are extracted only
+  from segments labelled Doctor. The source transcript segment is retained.
+  Missing units or unusual values are flagged for doctor verification; values
+  are editable and are not invented when absent.
 
-Repositories reviewed:
-
-1. [faster-whisper](https://github.com/SYSTRAN/faster-whisper) — selected inference engine. It supports multilingual Whisper models, language detection, CPU INT8/GPU FP16 and VAD.
-2. [Open Medical Scribe](https://github.com/BirgerMoell/open-medical-scribe) — reviewed for its modular medical scribe and Ollama workflow; not imported because CarePilot already has an Express/Ollama flow.
-3. [ScribeCrate Live](https://github.com/hwdsl2/scribecrate-live) — reviewed as a self-hosted WebSocket option with VAD and CPU/GPU support; not deployed in this version to avoid an extra Docker dependency in Colab.
-4. [WhisperLiveKit](https://github.com/QuentinFuxa/WhisperLiveKit) — reviewed for advanced simultaneous streaming, VAD and diarization; not imported because the selected near-live implementation is smaller and easier to maintain in this project.
-
-No external repository code is copied into this project. The speech service uses the published `faster-whisper` package.
-
-## Run in Google Colab
-
-### Recommended quick start
+## Google Colab setup
 
 1. Open `CarePilot_Colab.ipynb` in Google Colab.
-2. Select **Runtime → Change runtime type** and choose a GPU if available.
-3. Run the first setup cell. If the project folder is not already extracted in `/content`, the cell asks you to upload this project ZIP.
-5. Optionally paste your MongoDB Atlas URI. Press Enter to use local JSON mode.
-6. Wait for Express, Whisper and Vite health checks to pass.
-7. Open the CarePilot preview link.
-8. Sign in with `doctor@carepilot.demo` / `CarePilot123!`.
-9. Open **AI Scribe**, choose a patient, and click **Start Recording**.
-10. Allow microphone permission. Speak Urdu, English, or both.
-11. Click **Stop Recording**, review/edit the final transcript, click **Generate English Notes**, review the note, and click **Approve & save note**.
+2. Choose **Runtime → Change runtime type**. A GPU is recommended but not
+   mandatory.
+3. Run the setup cell and upload the complete CarePilot ZIP when prompted.
+4. Paste your MongoDB Atlas connection string into the hidden prompt. The URI is
+   not printed and is written only to `server/.env` in the Colab runtime.
+5. The launcher installs FFmpeg, Node.js if required, the existing Node/Python
+   dependencies, Ollama and the configured model. SpeechBrain is installed
+   without dependency resolution so the preinstalled PyTorch/torchaudio/CUDA
+   stack is not unnecessarily downgraded or replaced.
+6. The launcher starts Express, FastAPI, builds React and starts **Vite Preview**
+   on port 5173. It checks the API, Atlas mode, speech health, voice-recognition
+   availability and frontend preview. Open the **CarePilot AI** link it prints.
+7. Sign in with the existing demo account: `doctor@carepilot.demo` /
+   `CarePilot123!` (replace demo authentication before production use).
+8. Open **AI Scribe**, consent to voice embedding creation and select **Enroll my
+   voice (10 sec)**. Speak naturally in a quiet room until enrollment finishes.
+9. Select a patient. Confirm that patient consent has been obtained, then choose
+   **Start Recording**. Use **Stop Recording** to finalize and generate the draft.
+10. Correct the transcript and speaker labels, verify measurements, review or
+    dismiss checklist suggestions, edit the note, then choose **Approve & save
+    note**. No unverified draft is silently saved.
 
-The same launcher is available as `COLAB_SETUP.py`. In a Colab notebook, upload/extract the ZIP and run:
+The Python launcher is also available as `COLAB_SETUP.py`. It prompts for the
+Atlas URI using hidden input if `MONGODB_URI` is not already configured.
 
-```python
-%run /content/carepilot-upgraded/COLAB_SETUP.py
-```
+### Colab services and private files
 
-The launcher can also clone a GitHub repository URL when asked. The repository must contain `server/package.json`, `client/package.json`, and `speech/requirements.txt`.
+- Frontend production preview: port 5173.
+- Authenticated Express API: port 5000, bound to localhost only.
+- Private FastAPI speech service: port 8001, bound to localhost only; no public speech-service link is created.
+- Ollama: port 11434.
+- Logs: `/content/carepilot-api.log`, `/content/carepilot-speech.log`,
+  `/content/carepilot-web.log`, `/content/carepilot-ollama.log`.
+- Private per-doctor voice embeddings: `/content/carepilot-private/doctor-<identity-hash>-voice-embedding.npy`.
+- Private model cache: `/content/carepilot-models/ecapa`.
+- JWT and speech internal service secrets: `/content/carepilot-jwt-secret` and
+  `/content/carepilot-speech-token`.
 
-### What the launcher installs and starts
-
-- FFmpeg
-- Node.js 20 if the runtime's Node version is older or missing
-- Express and React dependencies
-- Python speech dependencies
-- Ollama and a modest `qwen2.5:3b` model by default
-- Express API on port 5000
-- FastAPI speech service on port 8001
-- Vite frontend on port 5173, exposed using the Colab proxy
-
-If the Ollama install shell script fails, the launcher prints the installer error and attempts the official Linux binary archive. If this also fails, it stops with an actionable error rather than pretending the service started.
+The secrets and voice embedding are local to the Colab runtime. Downloading or
+sharing the project ZIP does not include them. A full Colab runtime reset clears
+these files. The doctor will need to enroll their voice again after a reset.
 
 ### Hardware selection
 
-The launcher checks NVIDIA VRAM:
+The launcher checks both GPU memory and whether the installed CTranslate2
+package can see a CUDA device. It uses `large-v3-turbo` with 24 GiB or more,
+`small` with 7–24 GiB, and `base` on CPU when CUDA is unavailable or the GPU is
+smaller. The requirements select CTranslate2 4.6+ for Colab's Python 3.13
+runtime; PyTorch and torchaudio are not reinstalled or downgraded.
 
-| Available GPU memory | Whisper selection |
-|---|---|
-| 24 GiB or more | `large-v3-turbo`, CUDA FP16 |
-| 7–24 GiB | `small`, CUDA FP16 |
-| No GPU / less than 7 GiB | `base`, CPU INT8 |
+Override `WHISPER_MODEL`, `WHISPER_DEVICE`, `WHISPER_COMPUTE_TYPE` and
+`OLLAMA_MODEL` in the private Colab environment before running the launcher.
 
-This deliberately avoids defaulting to `large-v3` on a typical Colab GPU while Ollama is also running. `small` is a practical baseline, not a guarantee of medical-grade accuracy. If GPU memory is scarce, use CPU `base` or reduce Ollama model size. You can override `WHISPER_MODEL`, `WHISPER_DEVICE`, `WHISPER_COMPUTE_TYPE`, and `OLLAMA_MODEL` before launching.
+## Running locally
 
-## Run locally
+Install Node.js 20+, Python 3.10+ (3.11 is recommended for the widest package
+compatibility), FFmpeg/FFprobe, MongoDB or Atlas access, and Ollama.
 
 ### 1. Speech service
-
-Install FFmpeg, then:
 
 ```bash
 cd speech
@@ -106,14 +157,22 @@ source .venv/bin/activate
 # Windows PowerShell:
 # .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-WHISPER_MODEL=small WHISPER_DEVICE=cpu WHISPER_COMPUTE_TYPE=int8 uvicorn app.main:app --host 0.0.0.0 --port 8001
+pip install --no-deps -r voice-requirements.txt
+
+# Use the same token configured in server/.env.
+export SPEECH_INTERNAL_TOKEN='a-private-random-token-at-least-32-characters'
+export VOICE_STORE_DIR="$HOME/.carepilot-ai-private"
+WHISPER_MODEL=small WHISPER_DEVICE=cpu WHISPER_COMPUTE_TYPE=int8 \
+  uvicorn app.main:app --host 127.0.0.1 --port 8001
 ```
 
-For an NVIDIA GPU, use a compatible CUDA/cuDNN environment and set `WHISPER_DEVICE=cuda` and `WHISPER_COMPUTE_TYPE=float16`.
+If SpeechBrain's import fails because a compatible non-Torch dependency is
+missing, install that dependency separately. Do not replace a working CUDA
+PyTorch/torchaudio stack just to enable speaker matching. The service reports
+voice recognition as unavailable and retains transcription if the ECAPA model
+cannot be loaded.
 
 ### 2. Ollama
-
-Install Ollama, then:
 
 ```bash
 ollama serve
@@ -122,98 +181,108 @@ ollama pull qwen2.5:3b
 
 ### 3. Express backend
 
+Create `server/.env` from `.env.example` and set a private JWT secret (at least
+32 characters), MongoDB URI, Ollama settings and the same
+`SPEECH_INTERNAL_TOKEN` used by FastAPI. Then:
+
 ```bash
 cd server
 npm install
-cp .env.example .env
-# Set JWT_SECRET and optionally MONGODB_URI.
-# Set OLLAMA_MODEL=qwen2.5:3b if using the Colab default.
 npm start
 ```
 
-For standalone local development, the backend can still use `server/data/carepilot-local.json` when no MongoDB URI is set. The Colab launcher always asks for an Atlas URI and verifies the API reports `db: atlas`; if Atlas is unavailable, startup stops instead of creating a second, disconnected local dataset. Existing Atlas records are not overwritten; demo records are seeded only when the demo doctor's collection is empty.
+For standalone local development, the existing app still supports local JSON
+storage when `MONGODB_URI` is omitted. The Colab launcher requires Atlas and
+checks `db: atlas` before displaying the frontend link. Existing Atlas records
+are not overwritten; demo records are seeded only when the demo doctor's
+record collection is empty.
 
 ### 4. React frontend
 
 ```bash
 cd client
 npm install
-npm run dev -- --host 0.0.0.0
+npm run build
+npm run preview -- --host 0.0.0.0 --port 5173
 ```
 
-Open `http://localhost:5173`.
+The production preview proxies `/api` to Express and `/speech` through Express'
+authenticated speech proxy. `npm run dev` remains available for intentional
+local development, but the Colab launcher never starts it.
 
-## API endpoints
+## API additions
 
 - `GET /api/health` — Express and database mode.
-- `GET /api/health` on port 8001 — speech service/model health.
-- `POST /api/transcribe` on the speech service — multipart audio; `final=true` requests a final pass.
-- Vite proxies `/api` to Express and `/speech` to the speech service.
+- `POST /api/consultation/analyze` — authenticated extraction of checklist
+  suggestions, doctor-spoken measurements and possible completion candidates.
+- `GET /api/speech/api/voice/status` through the authenticated Express proxy.
+- `POST /api/speech/api/voice/enroll` through the authenticated Express proxy.
+- `POST /api/speech/api/transcribe` through the authenticated Express proxy.
+- `GET /api/health` on FastAPI port 8001 — speech model health; only check it
+  from the local runtime, not by sharing the service port.
 
-## Changed files
+## Files changed
 
-| File | Reason |
+| File | Change |
 |---|---|
-| `client/src/main.jsx` | Replace `en-US` browser recognition with MediaRecorder + near-live/final Whisper uploads; recording status and errors |
-| `client/src/style.css` | Small responsive recording/status styles; existing theme retained |
-| `client/vite.config.js` | Proxy speech requests to FastAPI |
-| `server/src/index.js` | Optional Atlas/local JSON storage, health endpoint, safe seeding, stricter AI note prompt, approval-only note save |
-| `speech/app/main.py` | New FastAPI faster-whisper transcription service |
-| `speech/requirements.txt` | Speech dependencies |
-| `COLAB_SETUP.py` | Repaired, hardware-aware Colab setup with optional Atlas and Ollama fallback |
-| `CarePilot_Colab.ipynb` | One-cell Colab upload + launch notebook |
-| `README.md` | Setup, architecture, limitations and usage instructions |
+| `client/src/main.jsx` | Existing AI Scribe upgraded with doctor voice enrollment, consent, patient selection, near-live transcription, segment label correction, consultation finalization, action checklist, measurements, editable notes and explicit approval. Stale drafts are invalidated after clinical edits. Other app pages retained. |
+| `client/src/style.css` | Added responsive styles for enrollment and consultation-review controls; retained the existing theme. |
+| `client/vite.config.js` | Production-preview proxy to Express for both API and authenticated speech requests; HMR disabled in development configuration. |
+| `server/src/index.js` | Added JWT-protected streaming proxy to the private speech service and a consultation analysis endpoint; forwards no browser JWT/cookies to FastAPI and binds the API to localhost. Existing patient/database/auth routes remain. |
+| `server/src/consultation.js` | Added grounded action suggestions, doctor-spoken measurement extraction, completion-candidate logic and safe Ollama suggestion merging. |
+| `server/test/consultation.test.js` | Added unit tests for suggestions, measurement attribution, review flags and safe AI suggestion merging. |
+| `server/package.json` | Added `npm test`. |
+| `server/.env.example` | Added speech proxy port and private service-token settings. |
+| `speech/app/main.py` | Added FFmpeg normalization, validation, structured transcript segments, optional ECAPA speaker matching, private embedding enrollment and clear errors. |
+| `speech/requirements.txt` | Added SoundFile and a CTranslate2 4.6+ floor for Python 3.13 compatibility; does not pin or replace PyTorch. |
+| `speech/voice-requirements.txt` | Isolated optional SpeechBrain dependency for no-deps installation. |
+| `speech/README.md` | Documented endpoints, security, runtime persistence and speaker-matching limitations. |
+| `COLAB_SETUP.py` | Reworked hidden Atlas prompt, non-destructive SpeechBrain installation, FFmpeg/Node setup, secret handling, stale port cleanup, service health checks, frontend production build and preview; only the frontend gets a public Colab link. |
+| `CarePilot_Colab.ipynb` | Updated notebook to upload the ZIP and run the new launcher. |
+| `README.md` | Updated exact Colab/local setup instructions, privacy notes, limitations, changed files and test status. |
 
-## Testing and limitations
+## Test results
 
-The supplied ZIP contained only ten files and no automated test suite, sample consultation audio, or existing backend/frontend tests. This upgrade can be checked with syntax/build/health tests, but a real Urdu/English recognition benchmark requires actual recorded test samples and a running Whisper model.
+### Passed in this working environment
 
-Do not interpret successful server startup as proof of Urdu medical terminology accuracy. Accuracy depends on microphone quality, accents, code-switching, background noise, model size and available compute. Mixed Urdu-English speech may be transcribed inconsistently; the doctor must correct the transcript and approve every note.
+- `node --check server/src/index.js` and `node --check server/src/consultation.js`.
+- `node --test server/test/consultation.test.js` — 5 tests passed.
+- `python -m py_compile COLAB_SETUP.py`.
+- SpeechBrain ECAPA Python import check passed in the working environment.
+- Python speech-service integration checks using generated WAV and WebM/Opus
+  samples with a stub Whisper backend — FFmpeg conversion to mono 16 kHz WAV,
+  structured segments, per-doctor voice-status isolation, enrollment route and
+  Doctor/Uncertain label paths, plus empty/corrupt-audio errors.
+- `python -m py_compile speech/app/main.py` and JSON validation for the Colab
+  notebook and both package manifests.
+- TypeScript parser validation of the React JSX and Vite config syntax, including the final recorder-stop and review-state edits.
 
-Browser microphone access requires HTTPS or localhost. The Colab proxy provides the browser-facing HTTPS preview. If permission is denied, allow the microphone in browser site settings and restart recording.
+### Not verified here; requires the target runtime or external services
 
-The current near-live approach reprocesses the entire accumulated audio approximately every eight seconds. Long recordings can be slow and resource-intensive. It is a prototype trade-off, not a production streaming architecture.
+- The React/Vite production build and browser render could not be run because
+  `npm install` could not reach `registry.npmjs.org` in this execution
+  environment (DNS `EAI_AGAIN`). The Colab launcher runs the build and stops if
+  it fails; it does not claim a successful build in advance.
+- Actual `faster-whisper` model load and real model-generated transcription
+  are not verified here: the package/model weights could not be downloaded in
+  this network-restricted environment. The speech-route test used a stub model
+  to validate audio transport, conversion and response handling only.
+- ECAPA model download/load and real doctor-versus-patient matching require
+  internet access to the model host and actual microphone samples. The route
+  test used a deterministic stub embedding encoder; the pretrained model and
+  similarity thresholds are not calibrated or clinically validated.
+- MongoDB Atlas connectivity, authentication against your actual database,
+  Ollama model downloads, browser microphone permission, HTTPS Colab proxy
+  audio uploads, and a complete end-to-end clinical consultation require your
+  Colab session and credentials.
 
-**Privacy and clinical safety:** This is a prototype. Do not use real patient data without appropriate consent, authentication hardening, access controls, encryption, retention/deletion policies, audit logging, security review and clinical validation. The demo JWT secret and demo credentials are not production-ready. A clinician must review all transcription and AI-generated notes; the software must not autonomously diagnose or prescribe.
+## Privacy and clinical safety
 
-## Colab reliability fixes (December 2026)
-
-The Colab launcher now keeps a stable JWT signing secret in `/content/carepilot-jwt-secret` across notebook reruns, stops stale listeners on ports 5000/8001/5173 before starting services, and patches the frontend Axios client to read the current token from localStorage on every request. A transient bootstrap/network failure no longer clears the user's session; only an actual HTTP 401 invalidates the session. The Colab Vite configuration allows proxy hosts and disables HMR WebSockets because Colab's HTTPS proxy may reject Vite's direct WebSocket handshake. Refresh the page after frontend code changes.
-
-**Credential warning:** Never commit MongoDB credentials to GitHub or paste them into public notebooks. If a database password has been exposed in chat, rotate it in MongoDB Atlas and use the replacement only in the private Colab cell / environment.
-
-
-## Colab fixes in this package
-
-- The launcher securely prompts for the MongoDB Atlas URI at runtime and does not print it.
-- Atlas connection failures stop startup; they do not silently create a local JSON database.
-- The JWT signing secret is kept in `/content/carepilot-jwt-secret` across reruns in the same Colab runtime. If the runtime is reset, the browser may need a fresh login.
-- Vite HMR WebSockets are disabled for the Colab proxy; refresh the preview after frontend code changes.
-- Frontend dependencies are pinned and a production `npm run build` script is included.
-- A stale/invalid token is cleared on an actual 401 response; transient network errors are logged without deleting the session.
-
-
-## Google Colab frontend and login stability
-
-The Colab launcher builds the React app and serves the production preview on port
-5173 instead of using `vite dev`. This avoids the Vite HMR WebSocket tunnel, which
-Colab's HTTPS proxy may reject. Frontend API calls continue to use same-origin
-`/api` and `/speech` paths through the preview proxy.
-
-Authenticated API calls send the JWT in `X-CarePilot-Token`. The API accepts that
-header as well as standard Bearer authorization, avoiding possible reserved-header
-handling by hosted notebook proxies. Close old tabs and open the new frontend link
-after rerunning the complete Colab setup cell.
-
-
-## Google Colab frontend and login stability
-
-The Colab launcher builds the React app and serves the production preview on port
-5173 instead of using `vite dev`. This avoids the Vite HMR WebSocket tunnel, which
-Colab's HTTPS proxy may reject. Frontend API calls continue to use same-origin
-`/api` and `/speech` paths through the preview proxy.
-
-Authenticated API calls send the JWT in `X-CarePilot-Token`. The API accepts that
-header as well as standard Bearer authorization, avoiding possible reserved-header
-handling by hosted notebook proxies. Close old tabs and open the new frontend link
-after rerunning the complete Colab setup cell.
+This remains a prototype and is not certified for clinical use. Do not use real
+patient data without an appropriate privacy/security review, consent process,
+access controls, encryption, retention/deletion policies, audit logging and
+clinical validation. The demo credentials and seeded demo users are not
+production-ready. Voice matching is an estimate, not identity authentication.
+All speaker labels, transcript wording, measurements, checklist suggestions and
+AI-generated notes require doctor review. The application must not be used to
+autonomously diagnose, prescribe or place medical orders.

@@ -1,274 +1,359 @@
-# CarePilot AI — Google Colab launcher (run as one cell or %run this file)
-# MongoDB Atlas is optional. No credentials are written into the frontend bundle.
-import os, sys, subprocess, time, pathlib, shutil, zipfile, secrets, re
-from IPython.display import display, HTML
-from google.colab import output, files
+# CarePilot AI — Google Colab launcher
+# Upload/extract the project ZIP, then run this file. The Atlas URI is prompted
+# privately and is never printed or included in the React frontend bundle.
 
-CONTENT = pathlib.Path("/content")
-print("CARE PILOT AI — Urdu + English speech setup")
+import getpass
+import importlib.util
+from importlib import metadata as importlib_metadata
+import json
+import os
+import pathlib
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import zipfile
 
-def run(cmd, **kwargs):
-    print("+", cmd if isinstance(cmd, str) else " ".join(map(str, cmd)))
-    return subprocess.run(cmd, check=True, **kwargs)
+from IPython.display import HTML, display
+from google.colab import files, output
 
-# Colab prompts for the private Atlas URI at runtime. It is never printed.
-# Set MONGODB_URI in the environment to skip the prompt.
-GITHUB_REPO = "https://github.com/tftayyab/Clinic-Management-System.git"
+CONTENT = pathlib.Path('/content')
+print('CARE PILOT AI — production Colab launcher')
 
-print("\nSTEP 1/2 — GitHub project")
-repo = (os.getenv("CAREPILOT_REPO") or GITHUB_REPO).strip()
-# Be tolerant if a Markdown-formatted link is pasted into the constant/environment.
-md = re.fullmatch(r"\[([^\]]+)\]\((https?://[^)]+)\)", repo)
-if md:
-    repo = md.group(2)
-repo = repo.strip().strip("<>")
-if not repo.startswith(("https://github.com/", "git@github.com:")):
-    raise ValueError(f"Invalid GitHub repository URL: {repo!r}")
-print("Repository:", repo)
 
-print("\nSTEP 2/2 — MongoDB Atlas")
-mongo = os.getenv("MONGODB_URI", "").strip()
-if not mongo:
-    from getpass import getpass
-    mongo = getpass("Paste your MongoDB Atlas connection string (input is hidden): ").strip()
-if not mongo:
-    raise ValueError("A MongoDB connection string is required. Nothing was started.")
-if not mongo.startswith(("mongodb://", "mongodb+srv://")):
-    raise ValueError("MongoDB URI must begin with mongodb:// or mongodb+srv://")
-if "<password>" in mongo or "YOUR_PASSWORD" in mongo:
-    raise ValueError("Replace the placeholder password in your MongoDB URI.")
-print("Database: MongoDB Atlas (connection string hidden)")
+def run(command, **kwargs):
+    print('+', command if isinstance(command, str) else ' '.join(map(str, command)))
+    return subprocess.run(command, check=True, **kwargs)
 
-# Prefer the project ZIP/folder already uploaded to Colab. Clone only if no
-# usable local project is present.
+
+def safe_extract(zip_path, destination):
+    destination = pathlib.Path(destination)
+    destination.mkdir(parents=True, exist_ok=True)
+    base = destination.resolve()
+    with zipfile.ZipFile(zip_path) as archive:
+        for member in archive.infolist():
+            target = (destination / member.filename).resolve()
+            if not target.is_relative_to(base):
+                raise ValueError('Unsafe path found in uploaded ZIP.')
+        archive.extractall(destination)
+
+
 def is_project(folder):
     folder = pathlib.Path(folder)
-    return all((folder / rel).is_file() for rel in
-               ("server/package.json", "client/package.json", "speech/requirements.txt"))
+    required = (
+        'server/package.json',
+        'server/src/index.js',
+        'client/package.json',
+        'client/src/main.jsx',
+        'speech/requirements.txt',
+        'speech/app/main.py',
+    )
+    return all((folder / rel).is_file() for rel in required)
 
+
+# Use an already-extracted project when possible; otherwise ask for the ZIP.
 candidates = []
-if os.getenv("CAREPILOT_ROOT"):
-    candidates.append(pathlib.Path(os.environ["CAREPILOT_ROOT"]))
-candidates.extend([CONTENT / "carepilot-upgraded", CONTENT / "carepilot-ai-upgraded"])
-ROOT = next((p for p in candidates if is_project(p)), None)
+if os.getenv('CAREPILOT_ROOT'):
+    candidates.append(pathlib.Path(os.environ['CAREPILOT_ROOT']))
+candidates.extend([CONTENT / 'carepilot-upgraded', CONTENT / 'carepilot-upload', CONTENT / 'carepilot-ai-upgraded'])
+ROOT = next((path.resolve() for path in candidates if is_project(path)), None)
 
 if ROOT is None:
-    print("No extracted CarePilot project found. Upload your project ZIP now.")
+    print('\nUpload the updated CarePilot project ZIP.')
     uploaded = files.upload()
-    zip_names = [name for name in uploaded if name.lower().endswith(".zip")]
-    if zip_names:
-        archive = zipfile.ZipFile(CONTENT / zip_names[0])
-        extract_dir = CONTENT / "carepilot-upload"
-        if extract_dir.exists():
-            shutil.rmtree(extract_dir)
-        extract_dir.mkdir(parents=True)
-        base = extract_dir.resolve()
-        for member in archive.infolist():
-            destination = (extract_dir / member.filename).resolve()
-            if not destination.is_relative_to(base):
-                raise ValueError("Unsafe path found in uploaded ZIP.")
-        archive.extractall(extract_dir)
-        ROOT = next((p for p in [extract_dir, *extract_dir.rglob("*")] if p.is_dir() and is_project(p)), None)
+    zip_names = [name for name in uploaded if name.lower().endswith('.zip')]
+    if not zip_names:
+        raise FileNotFoundError('No project ZIP was uploaded.')
+    extract_dir = CONTENT / 'carepilot-upload'
+    if extract_dir.exists():
+        shutil.rmtree(extract_dir)
+    safe_extract(CONTENT / zip_names[0], extract_dir)
+    ROOT = next((path.resolve() for path in [extract_dir, *extract_dir.rglob('*')] if path.is_dir() and is_project(path)), None)
 
-if ROOT is None:
-    print("No valid ZIP found; cloning the configured GitHub repository.")
-    target = pathlib.Path(os.getenv("CAREPILOT_ROOT", str(CONTENT / "carepilot-source")))
-    if target.exists():
-        shutil.rmtree(target)
-    clone = subprocess.run(["git", "clone", "--depth", "1", repo, str(target)], text=True, capture_output=True)
-    if clone.returncode != 0:
-        raise RuntimeError("Git clone failed. Check the repository URL or upload a project ZIP.\\n" + (clone.stderr or clone.stdout)[-4000:])
-    ROOT = target
+if ROOT is None or not is_project(ROOT):
+    raise FileNotFoundError('The uploaded ZIP does not contain the required CarePilot project folders.')
 
 ROOT = pathlib.Path(ROOT).resolve()
-SERVER, CLIENT, SPEECH = ROOT / "server", ROOT / "client", ROOT / "speech"
-if not is_project(ROOT):
-    raise FileNotFoundError(f"CarePilot project files are incomplete in: {ROOT}")
-print("Project:", ROOT)
+SERVER, CLIENT, SPEECH = ROOT / 'server', ROOT / 'client', ROOT / 'speech'
+print('Project:', ROOT)
 
-# System packages, FFmpeg and Node.js.
-run(["bash", "-lc", "apt-get update -qq && apt-get install -y -qq ffmpeg curl ca-certificates gnupg zstd"])
-node_version = subprocess.run(["node", "--version"],capture_output=True,text=True)
-if node_version.returncode != 0 or int(re.sub(r"\D","",node_version.stdout)[:2] or 0) < 20:
-    run(["bash", "-lc", "curl -fsSL https://deb.nodesource.com/setup_20.x -o /tmp/nodesource_setup.sh && bash /tmp/nodesource_setup.sh && apt-get install -y nodejs"])
-print("Node:", subprocess.run(["node","--version"],capture_output=True,text=True).stdout.strip())
+# Ask for Atlas credentials using hidden terminal input. A runtime environment
+# variable can be used by private automation, but is never printed here.
+mongo = os.getenv('MONGODB_URI', '').strip()
+if not mongo:
+    mongo = getpass.getpass('Paste your MongoDB Atlas connection string (input is hidden): ').strip()
+if not mongo:
+    raise ValueError('A MongoDB Atlas connection string is required. Nothing was started.')
+if not mongo.startswith(('mongodb://', 'mongodb+srv://')):
+    raise ValueError('MongoDB URI must begin with mongodb:// or mongodb+srv://')
+if '<password>' in mongo or 'YOUR_PASSWORD' in mongo:
+    raise ValueError('Replace the placeholder password in your MongoDB URI.')
+print('Database URI received (hidden).')
 
-# Hardware-aware Whisper choice. Small is the safe default on common Colab GPUs;
-# use large-v3-turbo only with >= 24 GiB VRAM to leave room for Ollama.
-gpu_name = subprocess.run(["bash","-lc","nvidia-smi --query-gpu=name,memory.total --format=csv,noheader 2>/dev/null | head -1"],capture_output=True,text=True).stdout.strip()
+# System packages, FFmpeg/FFprobe and a supported Node.js runtime.
+run(['bash', '-lc', 'apt-get update -qq && apt-get install -y -qq ffmpeg curl ca-certificates gnupg zstd psmisc'])
+node_result = subprocess.run(['node', '--version'], capture_output=True, text=True)
+node_match = re.search(r'v?(\d+)', node_result.stdout or '')
+if node_result.returncode != 0 or not node_match or int(node_match.group(1)) < 20:
+    run(['bash', '-lc', 'curl -fsSL https://deb.nodesource.com/setup_20.x -o /tmp/nodesource_setup.sh && bash /tmp/nodesource_setup.sh && apt-get install -y -qq nodejs'])
+print('Node:', subprocess.run(['node', '--version'], capture_output=True, text=True, check=True).stdout.strip())
+print('FFmpeg:', subprocess.run(['ffmpeg', '-version'], capture_output=True, text=True, check=True).stdout.splitlines()[0])
+
+# Install speech dependencies without pinning or replacing PyTorch/torchaudio.
+# CTranslate2 >=4.6 includes wheels for the current Python 3.13 Colab runtime.
+run([sys.executable, '-m', 'pip', 'install', '-r', str(SPEECH / 'requirements.txt')])
+
+# Select GPU inference only when both an NVIDIA GPU and a CUDA-capable
+# CTranslate2 build are actually available; otherwise use CPU INT8.
+gpu_info = subprocess.run(
+    ['bash', '-lc', 'nvidia-smi --query-gpu=name,memory.total --format=csv,noheader 2>/dev/null | head -1'],
+    capture_output=True, text=True,
+).stdout.strip()
 gpu_mb = 0
-if gpu_name:
-    m = re.search(r",\s*(\d+)\s*MiB", gpu_name)
-    gpu_mb = int(m.group(1)) if m else 0
-if gpu_mb >= 24576:
-    whisper_model, whisper_device, whisper_compute = "large-v3-turbo", "cuda", "float16"
-elif gpu_mb >= 7000:
-    whisper_model, whisper_device, whisper_compute = "small", "cuda", "float16"
+match = re.search(r',\s*(\d+)\s*MiB', gpu_info)
+if match:
+    gpu_mb = int(match.group(1))
+ct_cuda_count = 0
+try:
+    import ctranslate2
+    ct_cuda_count = int(ctranslate2.get_cuda_device_count())
+except Exception as error:
+    print('CTranslate2 CUDA check:', str(error)[:500])
+if ct_cuda_count > 0 and gpu_mb >= 24576:
+    whisper_model, whisper_device, whisper_compute = 'large-v3-turbo', 'cuda', 'float16'
+elif ct_cuda_count > 0 and gpu_mb >= 7000:
+    whisper_model, whisper_device, whisper_compute = 'small', 'cuda', 'float16'
 else:
-    whisper_model, whisper_device, whisper_compute = "base", "cpu", "int8"
-print(f"GPU: {gpu_name or 'not detected'}")
-print(f"Whisper: {whisper_model} / {whisper_device} / {whisper_compute}")
+    whisper_model, whisper_device, whisper_compute = 'base', 'cpu', 'int8'
+print('GPU:', gpu_info or 'not detected')
+print('CTranslate2 CUDA devices:', ct_cuda_count)
+print(f'Whisper: {whisper_model} / {whisper_device} / {whisper_compute}')
 
-# Python speech service. FFmpeg is required to decode browser WebM/Opus audio.
-run([sys.executable, "-m", "pip", "install", "--upgrade", "pip"])
-run([sys.executable, "-m", "pip", "install", "-r", str(SPEECH / "requirements.txt")])
+# Install optional SpeechBrain dependencies without dependency resolution,
+# leaving the preinstalled PyTorch/CUDA stack unchanged.
+optional_voice_dependencies = {
+    'hyperpyyaml': 'hyperpyyaml',
+    'huggingface_hub': 'huggingface_hub',
+    'sentencepiece': 'sentencepiece',
+    'scipy': 'scipy',
+    'soundfile': 'soundfile',
+    'joblib': 'joblib',
+    'packaging': 'packaging',
+    'requests': 'requests',
+    'tqdm': 'tqdm',
+}
+missing_voice_dependencies = [package for module, package in optional_voice_dependencies.items() if importlib.util.find_spec(module) is None]
+if missing_voice_dependencies:
+    run([sys.executable, '-m', 'pip', 'install', *missing_voice_dependencies])
+try:
+    speechbrain_version = importlib_metadata.version('speechbrain')
+except importlib_metadata.PackageNotFoundError:
+    speechbrain_version = None
+if speechbrain_version != '1.1.0':
+    run([sys.executable, '-m', 'pip', 'install', '--no-deps', '-r', str(SPEECH / 'voice-requirements.txt')])
+voice_import = subprocess.run(
+    [sys.executable, '-c', 'from speechbrain.inference.speaker import EncoderClassifier; print("SpeechBrain ECAPA import OK")'],
+    capture_output=True, text=True,
+)
+voice_import_ok = voice_import.returncode == 0
+if voice_import_ok:
+    print('Voice recognition package: SpeechBrain ECAPA-TDNN import available')
+else:
+    print('WARNING: Voice recognition package could not be imported; transcription will still run with Uncertain speaker labels.')
+    print((voice_import.stderr or voice_import.stdout)[-1800:])
 
-# Install Ollama. Prefer the official installer; use the current official .tar.zst
-# manual package as a fallback (the old .tgz URL is no longer the documented path).
-ollama_bin = shutil.which("ollama")
+# Ollama powers the existing structured note and optional AI checklist workflows.
+ollama_bin = shutil.which('ollama')
 if not ollama_bin:
     installer = subprocess.run(
-        ["bash", "-lc", "curl -fsSL https://ollama.com/install.sh -o /tmp/ollama-install.sh && sh /tmp/ollama-install.sh"],
-        capture_output=True, text=True
+        ['bash', '-lc', 'curl -fsSL https://ollama.com/install.sh -o /tmp/ollama-install.sh && sh /tmp/ollama-install.sh'],
+        capture_output=True, text=True,
     )
     if installer.returncode != 0:
-        print("Ollama install script failed; using the official Linux .tar.zst package.")
-        print("Installer output:\n", (installer.stderr or installer.stdout)[-2500:])
-        arch = subprocess.run(["dpkg", "--print-architecture"], capture_output=True, text=True, check=True).stdout.strip()
-        if arch not in ("amd64", "arm64"):
-            raise RuntimeError(f"Unsupported Ollama Linux architecture: {arch}")
-        package_url = f"https://ollama.com/download/ollama-linux-{arch}.tar.zst"
-        # Stream directly to tar; avoids stale .tgz links and validates HTTP errors.
+        print('Ollama installer failed; trying the official Linux tar.zst package.')
+        print((installer.stderr or installer.stdout)[-1800:])
+        architecture = subprocess.run(['dpkg', '--print-architecture'], capture_output=True, text=True, check=True).stdout.strip()
+        if architecture not in ('amd64', 'arm64'):
+            raise RuntimeError(f'Unsupported Ollama architecture: {architecture}')
+        package_url = f'https://ollama.com/download/ollama-linux-{architecture}.tar.zst'
         fallback = subprocess.run(
-            ["bash", "-lc", f"set -o pipefail; curl -fL --retry 3 --retry-all-errors {package_url} | tar --zstd -xf - -C /usr"],
-            capture_output=True, text=True
+            ['bash', '-lc', f'set -o pipefail; curl -fL --retry 3 --retry-all-errors {package_url} | tar --zstd -xf - -C /usr'],
+            capture_output=True, text=True,
         )
         if fallback.returncode != 0:
-            raise RuntimeError(
-                "Ollama installation failed. Official archive fallback also failed.\n"
-                f"URL: {package_url}\n{(fallback.stderr or fallback.stdout)[-3000:]}"
-            )
-    ollama_bin = shutil.which("ollama") or ("/usr/bin/ollama" if pathlib.Path("/usr/bin/ollama").exists() else "/usr/local/bin/ollama")
-if not pathlib.Path(ollama_bin).exists():
-    raise RuntimeError("Ollama binary was not installed. Check the installer output above.")
-print("Ollama binary:", ollama_bin)
-ollama_log = open("/content/carepilot-ollama.log","w")
-existing = subprocess.run(["bash","-lc","curl -fsS http://127.0.0.1:11434/api/tags"],capture_output=True)
+            raise RuntimeError('Ollama installation failed.\n' + (fallback.stderr or fallback.stdout)[-2500:])
+    ollama_bin = shutil.which('ollama') or '/usr/bin/ollama'
+if not pathlib.Path(ollama_bin).is_file():
+    raise RuntimeError('Ollama binary was not installed.')
+
+ollama_log = open(CONTENT / 'carepilot-ollama.log', 'w')
 ollama_proc = None
-if existing.returncode != 0:
-    ollama_proc = subprocess.Popen([ollama_bin,"serve"],stdout=ollama_log,stderr=subprocess.STDOUT,env=os.environ.copy())
-for _ in range(40):
-    if subprocess.run(["bash","-lc","curl -fsS http://127.0.0.1:11434/api/tags >/dev/null"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode == 0: break
+ollama_ready = subprocess.run(['bash', '-lc', 'curl -fsS http://127.0.0.1:11434/api/tags >/dev/null'], capture_output=True).returncode == 0
+if not ollama_ready:
+    ollama_proc = subprocess.Popen([ollama_bin, 'serve'], stdout=ollama_log, stderr=subprocess.STDOUT, env=os.environ.copy())
+for _ in range(60):
+    if subprocess.run(['bash', '-lc', 'curl -fsS http://127.0.0.1:11434/api/tags >/dev/null'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+        break
     time.sleep(2)
 else:
-    raise RuntimeError("Ollama did not become ready. Check /content/carepilot-ollama.log")
-# Keep the LLM modest to reduce GPU contention with Whisper.
-ollama_model = os.getenv("OLLAMA_MODEL","qwen2.5:3b")
-run([ollama_bin,"pull",ollama_model])
+    raise RuntimeError('Ollama did not become ready. Check /content/carepilot-ollama.log')
+ollama_model = os.getenv('OLLAMA_MODEL', 'qwen2.5:3b')
+run([ollama_bin, 'pull', ollama_model])
 
-# Production preview avoids Vite HMR websocket connections through Colab's HTTPS proxy.
-vite_config = CLIENT / "vite.config.js"
-vite_config.write_text("""import {defineConfig} from 'vite';
-import react from '@vitejs/plugin-react';
-const proxy = {
-  '/api': { target: 'http://127.0.0.1:5000', changeOrigin: true },
-  '/speech': { target: 'http://127.0.0.1:8001', changeOrigin: true, rewrite: path => path.replace(/^\\/speech/, '') }
-};
-export default defineConfig({
-  plugins: [react()],
-  server: { host: '0.0.0.0', port: 5173, strictPort: true, allowedHosts: true, hmr: false, proxy },
-  preview: { host: '0.0.0.0', port: 5173, strictPort: true, allowedHosts: true, proxy }
-});
-""")
+# Persist private runtime secrets across cell reruns, but not Colab runtime resets.
+def runtime_secret(filename, environment_name):
+    provided = os.getenv(environment_name, '').strip()
+    path = CONTENT / filename
+    if provided:
+        value = provided
+    elif path.exists():
+        value = path.read_text().strip()
+    else:
+        value = secrets.token_urlsafe(48)
+        path.write_text(value)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    if len(value) < 32:
+        raise ValueError(f'{environment_name} must contain at least 32 characters.')
+    return value
 
-# Patch frontend auth handling for Colab reloads and stable JWTs.
-main_js = CLIENT / "src" / "main.jsx"
-if main_js.exists():
-    js = main_js.read_text()
-    old_api = "const api=axios.create({baseURL:'/api'});"
-    new_api = "const api=axios.create({baseURL:'/api'});api.interceptors.request.use(config=>{const saved=localStorage.getItem('token');config.headers=config.headers||{};if(saved)config.headers['X-CarePilot-Token']=saved;else delete config.headers['X-CarePilot-Token'];return config;});"
-    if old_api in js and "api.interceptors.request.use" not in js:
-        js = js.replace(old_api, new_api, 1)
-    old_auth = "api.defaults.headers.common.Authorization=token?`Bearer ${token}`:'';async function load(){if(!token)return;try{const r=await api.get('/bootstrap');setData(r.data)}catch(e){logout()}}useEffect(()=>{load()},[token]);async function signIn(e){e.preventDefault();try{const r=await api.post('/auth/login',login);localStorage.token=r.data.token;localStorage.user=JSON.stringify(r.data.user);setToken(r.data.token);setUser(r.data.user)}catch{alert('Login failed. Check the demo credentials.')}}function logout(){localStorage.clear();setToken('');setUser(null)}"
-    new_auth = "async function load(){if(!token)return;try{const r=await api.get('/bootstrap');setData(r.data)}catch(e){if(e.response?.status===401){logout()}else{console.error('Bootstrap request failed:',e.response?.status||e.message);}}}useEffect(()=>{load()},[token]);async function signIn(e){e.preventDefault();try{const r=await api.post('/auth/login',login);localStorage.setItem('token',r.data.token);localStorage.setItem('user',JSON.stringify(r.data.user));api.defaults.headers.common['X-CarePilot-Token']=r.data.token;setToken(r.data.token);setUser(r.data.user)}catch(e){alert(e.response?.data?.error||'Login failed. Check the demo credentials.')}}function logout(){localStorage.removeItem('token');localStorage.removeItem('user');delete api.defaults.headers.common['X-CarePilot-Token'];setToken('');setUser(null)}"
-    if old_auth in js:
-        js = js.replace(old_auth, new_auth, 1)
-    if "key={n}" not in js:
-        js = js.replace("{nav.map(([n,I])=><button", "{nav.map(([n,I])=><button key={n}", 1)
-    main_js.write_text(js)
+jwt_secret = runtime_secret('carepilot-jwt-secret', 'JWT_SECRET')
+speech_internal_token = runtime_secret('carepilot-speech-token', 'SPEECH_INTERNAL_TOKEN')
+voice_store = CONTENT / 'carepilot-private'
+voice_store.mkdir(mode=0o700, parents=True, exist_ok=True)
+try:
+    os.chmod(voice_store, 0o700)
+except OSError:
+    pass
 
-# Server dependencies and private environment configuration.
-run(["npm","install"],cwd=SERVER)
-run(["npm","install"],cwd=CLIENT)
-secret_file = CONTENT / "carepilot-jwt-secret"
-if not secret_file.exists():
-    secret_file.write_text(secrets.token_urlsafe(48))
-stable_jwt_secret = os.getenv("JWT_SECRET") or secret_file.read_text().strip()
-if len(stable_jwt_secret) < 32:
-    raise ValueError("JWT_SECRET must contain at least 32 characters.")
-env = os.environ.copy()
-env.update({
-    "PORT":"5000",
-    "JWT_SECRET":stable_jwt_secret,
-    "OLLAMA_URL":"http://127.0.0.1:11434",
-    "OLLAMA_MODEL":ollama_model,
-    "SPEECH_SERVICE_URL":"http://127.0.0.1:8001",
-    "WHISPER_MODEL":whisper_model,
-    "WHISPER_DEVICE":whisper_device,
-    "WHISPER_COMPUTE_TYPE":whisper_compute,
-    "PYTHONUNBUFFERED":"1",
+service_env = os.environ.copy()
+service_env.update({
+    'PORT': '5000',
+    'JWT_SECRET': jwt_secret,
+    'MONGODB_URI': mongo,
+    'OLLAMA_URL': 'http://127.0.0.1:11434',
+    'OLLAMA_MODEL': ollama_model,
+    'SPEECH_SERVICE_URL': 'http://127.0.0.1:8001',
+    'SPEECH_SERVICE_PORT': '8001',
+    'SPEECH_INTERNAL_TOKEN': speech_internal_token,
+    'WHISPER_MODEL': whisper_model,
+    'WHISPER_DEVICE': whisper_device,
+    'WHISPER_COMPUTE_TYPE': whisper_compute,
+    'VOICE_STORE_DIR': str(voice_store),
+    'VOICE_MODEL_DIR': str(CONTENT / 'carepilot-models' / 'ecapa'),
+    'PYTHONUNBUFFERED': '1',
 })
-env["MONGODB_URI"] = mongo
-# The API .env is server-only and ignored by git. Mongo URI is omitted in local mode.
-env_lines = [f"{k}={v}" for k,v in env.items() if k in {"PORT","JWT_SECRET","OLLAMA_URL","OLLAMA_MODEL","SPEECH_SERVICE_URL","MONGODB_URI"}]
-(SERVER / ".env").write_text("\n".join(env_lines)+"\n")
-gitignore = ROOT / ".gitignore"
-with gitignore.open("a") as f: f.write("\n.env\nserver/.env\n**/__pycache__/\n*.log\n")
 
-# Remove stale processes from earlier notebook executions to prevent port/secret mismatches.
+# The API needs the URI in its server-only .env for dotenv/manual restarts.
+server_env_keys = (
+    'PORT', 'JWT_SECRET', 'MONGODB_URI', 'OLLAMA_URL', 'OLLAMA_MODEL',
+    'SPEECH_SERVICE_URL', 'SPEECH_SERVICE_PORT', 'SPEECH_INTERNAL_TOKEN',
+)
+(SERVER / '.env').write_text('\n'.join(f'{key}={service_env[key]}' for key in server_env_keys) + '\n')
+try:
+    os.chmod(SERVER / '.env', 0o600)
+except OSError:
+    pass
+with (ROOT / '.gitignore').open('a') as ignore:
+    ignore.write('\n.env\nserver/.env\n**/__pycache__/\n*.log\n')
+
+# Stop stale listeners before starting any application services.
 for port in (5000, 8001, 5173):
-    subprocess.run(["bash", "-lc", f"fuser -k {port}/tcp 2>/dev/null || true"], check=False)
+    subprocess.run(['bash', '-lc', f'fuser -k {port}/tcp 2>/dev/null || true'], check=False)
 time.sleep(2)
 
-logs = {}
-def launch(name, command, cwd, logfile):
-    handle = open(logfile,"w")
-    proc = subprocess.Popen(command,cwd=cwd,env=env,stdout=handle,stderr=subprocess.STDOUT)
-    logs[name] = (proc,handle,logfile)
-    return proc
+# Install project dependencies without a dev server. There is deliberately no
+# `vite dev` process in this launcher.
+run(['npm', 'install', '--no-audit', '--no-fund'], cwd=SERVER)
+run(['npm', 'install', '--no-audit', '--no-fund'], cwd=CLIENT)
 
-launch("api",["npm","start"],SERVER,"/content/carepilot-api.log")
-launch("speech",[sys.executable,"-m","uvicorn","app.main:app","--host","0.0.0.0","--port","8001"],SPEECH,"/content/carepilot-speech.log")
-run(["npm","run","build"],cwd=CLIENT)
-launch("frontend",["npm","run","preview","--","--host","0.0.0.0","--port","5173","--strictPort"],CLIENT,"/content/carepilot-web.log")
+processes = {}
 
-def wait_http(url, label, timeout=240):
-    import urllib.request
-    deadline=time.time()+timeout
-    last=""
-    while time.time()<deadline:
+def launch(name, command, cwd, log_path):
+    handle = open(log_path, 'w')
+    process = subprocess.Popen(command, cwd=cwd, env=service_env, stdout=handle, stderr=subprocess.STDOUT)
+    processes[name] = {'process': process, 'handle': handle, 'log': pathlib.Path(log_path)}
+    return process
+
+
+def process_log_tail(name, limit=5000):
+    try:
+        return processes[name]['log'].read_text(errors='replace')[-limit:]
+    except Exception:
+        return '(log unavailable)'
+
+
+def wait_http(url, label, timeout=240, headers=None):
+    deadline = time.time() + timeout
+    last_error = 'No response yet'
+    while time.time() < deadline:
         try:
-            with urllib.request.urlopen(url,timeout=3) as response:
-                body=response.read().decode(errors="replace")
-                if response.status==200: print(label,"ready:",body[:300]); return
-        except Exception as exc: last=str(exc)
+            request = urllib.request.Request(url, headers=headers or {})
+            with urllib.request.urlopen(request, timeout=5) as response:
+                body = response.read().decode(errors='replace')
+                if response.status == 200:
+                    print(f'{label} ready:', body[:350])
+                    return body
+        except Exception as error:
+            last_error = str(error)
+        for name, info in processes.items():
+            process = info['process']
+            if process.poll() is not None:
+                raise RuntimeError(f'{name} exited with code {process.returncode}.\n{process_log_tail(name)}')
         time.sleep(3)
-    for service, (proc, handle, logfile) in logs.items():
-        if proc.poll() is not None:
-            try:
-                tail = pathlib.Path(logfile).read_text(errors="replace")[-4000:]
-            except Exception:
-                tail = "(log unavailable)"
-            raise RuntimeError(f"{service} process exited with code {proc.returncode}. Log tail:\\n{tail}")
-    raise RuntimeError(f"{label} did not start: {last}. See its log file.")
+    raise RuntimeError(f'{label} did not start: {last_error}')
 
-wait_http("http://127.0.0.1:5000/api/health","Express API")
-import json as _json, urllib.request as _urlrequest
-with _urlrequest.urlopen("http://127.0.0.1:5000/api/health", timeout=5) as _r:
-    _health = _json.loads(_r.read().decode())
-if _health.get("db") != "atlas":
-    raise RuntimeError("MongoDB Atlas was requested, but the API did not connect to Atlas.")
-wait_http("http://127.0.0.1:8001/api/health","Whisper speech service",timeout=600)
-wait_http("http://127.0.0.1:5173/","React frontend")
-print("Opening the Colab frontend proxy…")
-frontend_url = output.eval_js("google.colab.kernel.proxyPort(5173)")
-api_url = output.eval_js("google.colab.kernel.proxyPort(5000)")
-speech_url = output.eval_js("google.colab.kernel.proxyPort(8001)")
-display(HTML(f'''<h2>CarePilot AI services are running</h2>
+
+# Start the API and speech services, then build and serve only the production bundle.
+launch('api', ['npm', 'start'], SERVER, CONTENT / 'carepilot-api.log')
+launch('speech', [sys.executable, '-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', '8001'], SPEECH, CONTENT / 'carepilot-speech.log')
+
+api_health_text = wait_http('http://127.0.0.1:5000/api/health', 'Express API', timeout=180)
+api_health = json.loads(api_health_text)
+if api_health.get('db') != 'atlas':
+    raise RuntimeError('MongoDB Atlas was requested, but the API did not connect to Atlas. Check the Atlas URI, network access list, and database user.')
+speech_health = json.loads(wait_http('http://127.0.0.1:8001/api/health', 'FastAPI speech service', timeout=600))
+if not speech_health.get('ok'):
+    raise RuntimeError('The FastAPI service started, but the faster-whisper model failed to load: ' + str(speech_health.get('error') or 'No model details returned.'))
+
+# Trigger a real ECAPA model load and report whether voice matching is available.
+voice_status = None
+try:
+    request = urllib.request.Request(
+        'http://127.0.0.1:8001/api/voice/status',
+        headers={'X-CarePilot-Internal-Token': speech_internal_token, 'X-CarePilot-Doctor-Id': 'doctor@carepilot.demo'},
+    )
+    with urllib.request.urlopen(request, timeout=600) as response:
+        voice_status = json.loads(response.read().decode())
+    print('Doctor voice recognition available:', bool(voice_status.get('available')))
+    print('Doctor voice enrolled:', bool(voice_status.get('enrolled')))
+    print('Voice status:', voice_status.get('explanation', 'No details returned'))
+except Exception as error:
+    print('WARNING: Doctor voice recognition could not be loaded:', str(error))
+    print('Transcription can continue; segments will be labelled Uncertain until voice recognition is available.')
+
+run(['npm', 'run', 'build'], cwd=CLIENT)
+launch('frontend', ['npm', 'run', 'preview', '--', '--host', '0.0.0.0', '--port', '5173', '--strictPort'], CLIENT, CONTENT / 'carepilot-web.log')
+wait_http('http://127.0.0.1:5173/', 'React production preview', timeout=120)
+
+# Ensure the production preview returns a built asset app, not the Vite dev client.
+index_html = urllib.request.urlopen('http://127.0.0.1:5173/', timeout=10).read().decode(errors='replace')
+if '/@vite/client' in index_html or 'vite-hot-update' in index_html:
+    raise RuntimeError('The frontend appears to be serving a Vite development client, not the production build.')
+
+print('\nOpening the CarePilot production preview…')
+frontend_url = output.eval_js('google.colab.kernel.proxyPort(5173)')
+display(HTML(f'''<h2>CarePilot AI is running</h2>
 <p><b>Frontend:</b> <a href="{frontend_url}" target="_blank">Open CarePilot AI</a></p>
-<p><b>Backend API:</b> <a href="{api_url}" target="_blank">Open Express API</a></p>
-<p><b>Speech service:</b> <a href="{speech_url}" target="_blank">Open Whisper service</a></p>'''))
-print("Login: doctor@carepilot.demo / CarePilot123!")
-print("MongoDB: Atlas connection configured (URI hidden)")
-print("Frontend is served in production-preview mode: no Vite HMR websocket.")
-print("Logs: /content/carepilot-api.log · /content/carepilot-speech.log · /content/carepilot-web.log · /content/carepilot-ollama.log")
+<p><b>Frontend mode:</b> Production preview. Express and FastAPI remain bound to localhost; no development or speech-service port is exposed.</p>'''))
+print('Login: doctor@carepilot.demo / CarePilot123!')
+print('MongoDB Atlas: connected (connection string hidden)')
+print('Voice matching:', 'available' if voice_status and voice_status.get('available') else 'unavailable; speaker segments will be Uncertain')
+print('Raw consultation audio: temporary processing only; not saved as a project record.')
+print('Logs: /content/carepilot-api.log · /content/carepilot-speech.log · /content/carepilot-web.log · /content/carepilot-ollama.log')

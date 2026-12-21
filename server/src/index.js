@@ -6,6 +6,8 @@ import jwt from 'jsonwebtoken';
 import dotenv from 'dotenv';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import http from 'node:http';
+import { analyzeConsultation, mergeAISuggestions } from './consultation.js';
 dotenv.config();
 
 const app = express();
@@ -98,11 +100,71 @@ app.put('/api/records/:type/:id',auth,async(req,res)=>{
  if(!x)return res.status(404).json({error:'Record not found'});
  x.data={...x.data,...req.body};await saveLocal();res.json(x.data);
 });
+app.post('/api/consultation/analyze',auth,async(req,res)=>{
+ const rawSegments=Array.isArray(req.body?.segments)?req.body.segments:[];
+ const analysis=analyzeConsultation(rawSegments);
+ let source='clinical review rules';
+ if(req.body?.useAI===true){
+  const patientSegments=rawSegments.filter(item=>String(item?.speaker||'').toLowerCase().includes('patient'))
+   .map(item=>({text:String(item?.text||'').slice(0,1200)})).filter(item=>item.text.trim()).slice(0,80);
+  if(patientSegments.length){
+   const prompt=`You are a cautious clinical documentation assistant. Read only the patient's quoted statements and suggest up to 5 simple clinical assessment or information-gathering actions for a licensed doctor to consider. Do not diagnose, prescribe, recommend medication, or create orders. Do not claim an action is completed. Every suggestion MUST include a trigger that is an exact substring copied from one of the supplied patient statements. Return only JSON in this exact shape: {"suggestions":[{"action":"short clinician-facing action","trigger":"exact patient quote substring"}]}. If no useful action is justified, return {"suggestions":[]}. Patient statements: ${JSON.stringify(patientSegments)}`;
+   try{
+    const response=await fetch(`${process.env.OLLAMA_URL||'http://127.0.0.1:11434'}/api/generate`,{
+     method:'POST',headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(25000),
+     body:JSON.stringify({model:process.env.OLLAMA_MODEL||'qwen2.5:7b',prompt,format:'json',stream:false,options:{temperature:0.1}})
+    });
+    if(!response.ok)throw new Error(`Ollama returned HTTP ${response.status}`);
+    const generated=await response.json();
+    let parsed=JSON.parse(generated.response||'{}');
+    if(typeof parsed==='string')parsed=JSON.parse(parsed);
+    analysis.suggestions=mergeAISuggestions(analysis.suggestions,parsed.suggestions,patientSegments);
+    source='AI + clinical review rules';
+   }catch(error){
+    console.warn('AI checklist enhancement unavailable; retaining grounded clinical rules:',error.message);
+   }
+  }
+ }
+ res.json({...analysis,source});
+});
+
+// The speech service is kept behind this authenticated same-origin proxy.
+// Its internal token is never placed in the browser bundle or exposed as a Colab link.
+app.use('/api/speech',auth,(req,res)=>{
+ if(req.user.role!=='doctor')return res.status(403).json({error:'Only a signed-in doctor can use the consultation recording service.'});
+ const proxyHeaders={...req.headers};
+ // Forward only the audio request metadata. The browser's session token/cookies
+ // are not needed by FastAPI and must not leave the authenticated API boundary.
+ delete proxyHeaders['x-carepilot-token'];
+ delete proxyHeaders.authorization;
+ delete proxyHeaders.cookie;
+ delete proxyHeaders.connection;
+ proxyHeaders.host='127.0.0.1';
+ proxyHeaders['x-carepilot-internal-token']=process.env.SPEECH_INTERNAL_TOKEN||'';
+ proxyHeaders['x-carepilot-doctor-id']=String(req.user.email||req.user.doctorId||'').toLowerCase();
+ const proxyReq=http.request({
+  hostname:'127.0.0.1',port:Number(process.env.SPEECH_SERVICE_PORT||8001),
+  path:req.url,method:req.method,headers:proxyHeaders,
+ },proxyRes=>{
+  res.status(proxyRes.statusCode||502);
+  for(const [name,value] of Object.entries(proxyRes.headers)){
+   if(value!==undefined && name.toLowerCase()!=='transfer-encoding')res.setHeader(name,value);
+  }
+  proxyRes.pipe(res);
+ });
+ proxyReq.on('error',error=>{
+  console.error('Speech service proxy failed:',error.message);
+  if(!res.headersSent)res.status(503).json({error:'Speech service is unavailable. Check that the speech service is running.'});
+  else res.end();
+ });
+ req.pipe(proxyReq);
+});
+
 app.post('/api/ai/:task',auth,async(req,res)=>{
  const {text='',patient={}}=req.body;
  const common=`You are a careful clinical documentation assistant. The source may contain Urdu (including Urdu script), English, and mixed Urdu-English. Understand the original meaning and write the entire medical note in clear English. Do not translate away uncertainty. Never invent symptoms, duration, history, medication names, examination findings, diagnosis, tests, or treatment. Distinguish patient-reported statements from clinician-observed findings. A diagnosis is included only if explicitly stated or confirmed by the doctor. Never prescribe medication. Mark missing information "Not stated" and ambiguous information "Unclear — doctor confirmation required". This is a draft for clinician review, not a diagnosis or order.`;
  const prompts={
- scribe:`${common}\nCreate structured English clinical documentation with these headings: Patient complaints; Symptoms and duration; Medical history; Current medications; Relevant examination findings; Doctor's assessment; Diagnosis (only if stated/confirmed); Recommended tests (only if mentioned); Treatment plan (only if stated); Follow-up instructions. Preserve the distinction between what the patient says and what the doctor confirms. Transcript:\n${text}`,
+ scribe:`${common}\nCreate structured English clinical documentation with these headings: Patient complaints; Symptoms and duration; Medical history; Current medications; Relevant examination findings; Doctor's assessment; Measurements (include only values explicitly spoken by the doctor and flag uncertain values for review); Suggested clinical actions (clearly label as suggestions, not orders); Diagnosis (only if explicitly stated/confirmed); Recommended tests (only if mentioned); Treatment plan (only if stated); Follow-up instructions. Preserve speaker attribution. Treat extracted measurements and checklist suggestions as unverified inputs for doctor review. Transcript and consultation context:\n${text}`,
  history:`${common}\nSummarize only the supplied patient history in English. Do not diagnose. Highlight allergies and prior tests. Data:\n${JSON.stringify(patient)}`,
  recommend:`${common}\nList only possible investigations a clinician may consider based on the supplied information. Give a short rationale and uncertainty. Do not diagnose, prescribe, or place orders. Clearly require clinician approval.\n${text}`,
  forecast:`Give a simple clinic demand planning insight from this historical sample. State that this is not a reliable prediction and list limitations.\n${text}`
@@ -148,6 +210,6 @@ async function start(){
    console.log('MongoDB Atlas connected');
   }catch(e){console.error('MongoDB Atlas connection failed; continuing in local-file mode:',e.message);await loadLocal();}
  }else{await loadLocal();console.log('MongoDB URI not set; using local JSON storage.');}
- app.listen(PORT,'0.0.0.0',()=>console.log(`CarePilot API listening on ${PORT}`));
+ app.listen(PORT,'127.0.0.1',()=>console.log(`CarePilot API listening on 127.0.0.1:${PORT}`));
 }
 start().catch(e=>{console.error(e);process.exit(1);});

@@ -12,3 +12,73 @@
 @keyframes recordpulse{50%{opacity:.45}}
 .speech-error{margin-top:10px;padding:11px;border-radius:8px;background:#fff0ef;color:#a52e28;font-size:12px}
 @media(max-width:650px){.scribe-controls .actions{display:grid;grid-template-columns:1fr}.scribe-controls .actions>*{width:100%}}
+
+/* AI Scribe: voice enrollment, patient consent and clinical review */
+.voice-enrollment{border:1px solid #dceee8;background:#f7fcfa;border-radius:11px;padding:15px;margin:8px 0 18px}
+.voice-head{display:flex;align-items:center;gap:11px}
+.voice-icon{width:38px;height:38px;display:grid;place-items:center;flex:none;border-radius:10px;background:#e2f5ee;color:#168b73}
+.voice-head b{display:block;font-size:13px;color:#29424d}
+.voice-head small{display:block;font-size:11px;color:#84939e;line-height:1.45;margin-top:3px}
+.voice-status{display:flex;align-items:flex-start;gap:8px;margin:12px 0 2px;color:#60747e;font-size:11px;line-height:1.5}
+.voice-status .status-dot{margin-top:4px;flex:none}
+.consent-line{display:flex;align-items:flex-start;gap:9px;font-size:11px;font-weight:500;line-height:1.5;color:#536771;margin:12px 0 8px}
+.consent-line input[type=checkbox]{width:15px;height:15px;flex:none;margin:1px 0 0;accent-color:#168b73}
+.left-actions{justify-content:flex-start;align-items:center}
+.small-note{display:block;font-size:10px;color:#8797a0;line-height:1.5}
+.selected-patient{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:9px 0 13px;padding:10px 12px;background:#f5f8f9;border-radius:8px;color:#50646e;font-size:11px}
+.selected-patient b{font-size:12px;color:#29424d}
+.selected-patient small{width:100%;color:#83939b}
+.privacy-notice{display:flex;gap:10px;align-items:flex-start;padding:12px;border-radius:9px;border:1px solid #e0eee8;background:#f8fcfa;margin-top:16px;color:#168b73}
+.privacy-notice b{display:block;color:#36534b;font-size:12px;margin:0 0 3px}
+.privacy-notice small{display:block;color:#74877f;font-size:10px;line-height:1.6}
+.patient-consent{margin:11px 0 3px}
+.consultation-status{padding:9px 11px;margin:10px 0 16px;border-radius:7px;background:#f4f8f9;color:#617680;font-size:11px;line-height:1.5}
+.section-title-row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:17px 0 10px}
+.section-title-row h3{display:flex;align-items:center;gap:8px;margin:0;color:#29434e;font:700 15px Manrope}
+.section-title-row .muted{margin:4px 0 0}
+.segment-review{margin-top:13px;padding:12px;border:1px solid #e6edf0;border-radius:9px;background:#fbfcfd}
+.segment-review summary{cursor:pointer;font-size:12px;font-weight:700;color:#3c5964}
+.segment-row{padding:11px 0;border-top:1px solid #eef2f3;margin-top:10px}
+.segment-meta{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-bottom:7px;color:#81919a;font-size:10px}
+.segment-meta select{width:auto;min-width:145px;padding:7px 9px;font-size:11px}
+.segment-row textarea{font-size:12px}
+.review-panel{padding:18px}
+.review-panel .section-title-row{margin-top:0}
+.review-panel .section-title-row>div{min-width:0}
+.action-row,.candidate-row{display:flex;align-items:center;gap:10px;padding:12px 0;border-top:1px solid #edf1f3}
+.action-row b,.candidate-row b{display:block;font-size:12px;color:#344e59}
+.action-row small,.candidate-row small{display:block;color:#7f9099;font-size:11px;line-height:1.45;margin-top:4px}
+.action-row .small-note{margin-top:5px}
+.action-done{opacity:.7}
+.action-done b{text-decoration:line-through}
+.mini-action{display:inline-flex;align-items:center;gap:5px;padding:7px 9px;border:1px solid #d9e9e4;border-radius:7px;background:#f5fbf8;color:#18785f;font-size:10px;font-weight:700;white-space:nowrap;cursor:pointer}
+.mini-action:hover{background:#e9f7f1}
+.muted-icon{color:#9aa8ae;margin:0;padding:6px}
+.completion-candidates{margin-top:12px;padding:12px;border-radius:8px;background:#f7fafb;border:1px solid #e7eef0}
+.completion-candidates>b{font-size:12px;color:#526a74}
+.completion-candidates>p{margin:4px 0 8px}
+.candidate-row .secondary{padding:8px 10px;font-size:10px;white-space:nowrap}
+.measurement-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px}
+.measurement-card{min-width:0;border:1px solid #e7edef;border-radius:9px;padding:12px;background:#fcfdfd}
+.measurement-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:9px}
+.measurement-top b{font-size:12px;color:#3b5560}
+.pill.amber{background:#fff3d9;color:#956414}
+.measurement-inputs{display:grid;grid-template-columns:minmax(0,1fr) 78px;gap:7px}
+.measurement-inputs input{padding:9px;font-size:13px;font-weight:700}
+.source-quote,.review-reason{display:block;font-size:10px;line-height:1.5;margin-top:8px;color:#7f9099;overflow-wrap:anywhere}
+.review-reason{color:#986e25}
+.measurement-card .mini-action{margin-top:9px}
+.ai-result .panel-head{margin-bottom:10px}
+.note-editor{min-height:260px}
+.speech-error{display:flex;align-items:flex-start;gap:8px;line-height:1.5}
+.speech-error svg{flex:none;margin-top:1px}
+@media(max-width:760px){
+ .measurement-grid{grid-template-columns:1fr}
+ .voice-head{align-items:flex-start;flex-wrap:wrap}
+ .voice-head>.pill{margin-left:49px}
+ .action-row,.candidate-row{align-items:flex-start;flex-wrap:wrap}
+ .action-row .mini-action,.candidate-row .secondary{margin-left:auto}
+ .section-title-row{align-items:flex-start;flex-wrap:wrap}
+ .segment-meta select{min-width:130px}
+ .left-actions{align-items:flex-start;flex-direction:column}
+}
