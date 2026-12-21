@@ -11,12 +11,9 @@ def run(cmd, **kwargs):
     print("+", cmd if isinstance(cmd, str) else " ".join(map(str, cmd)))
     return subprocess.run(cmd, check=True, **kwargs)
 
-# Project/database are configured here once; no interactive prompts.
-# The GitHub URL is the repository you supplied. Keep it as a plain URL (not Markdown).
+# Colab prompts for the private Atlas URI at runtime. It is never printed.
+# Set MONGODB_URI in the environment to skip the prompt.
 GITHUB_REPO = "https://github.com/tftayyab/Clinic-Management-System.git"
-# Paste your Atlas URI between the quotes. Empty string selects local demo mode.
-# The URI was masked in the chat transcript, so it cannot safely be recovered here.
-MONGODB_URI = ""
 
 print("\nSTEP 1/2 — GitHub project")
 repo = (os.getenv("CAREPILOT_REPO") or GITHUB_REPO).strip()
@@ -29,25 +26,64 @@ if not repo.startswith(("https://github.com/", "git@github.com:")):
     raise ValueError(f"Invalid GitHub repository URL: {repo!r}")
 print("Repository:", repo)
 
-print("\nSTEP 2/2 — MongoDB")
-mongo = (os.getenv("MONGODB_URI") or MONGODB_URI).strip()
-if mongo and not mongo.startswith(("mongodb://", "mongodb+srv://")):
+print("\nSTEP 2/2 — MongoDB Atlas")
+mongo = os.getenv("MONGODB_URI", "").strip()
+if not mongo:
+    from getpass import getpass
+    mongo = getpass("Paste your MongoDB Atlas connection string (input is hidden): ").strip()
+if not mongo:
+    raise ValueError("A MongoDB connection string is required. Nothing was started.")
+if not mongo.startswith(("mongodb://", "mongodb+srv://")):
     raise ValueError("MongoDB URI must begin with mongodb:// or mongodb+srv://")
-print("Database:", "MongoDB Atlas" if mongo else "local demo mode")
+if "<password>" in mongo or "YOUR_PASSWORD" in mongo:
+    raise ValueError("Replace the placeholder password in your MongoDB URI.")
+print("Database: MongoDB Atlas (connection string hidden)")
 
-# Pull the selected GitHub repository fresh on every run.
-target = pathlib.Path(os.getenv("CAREPILOT_ROOT", str(CONTENT / "carepilot-source")))
-if target.exists():
-    shutil.rmtree(target)
-clone = subprocess.run(["git", "clone", "--depth", "1", repo, str(target)], text=True, capture_output=True)
-if clone.returncode != 0:
-    raise RuntimeError("Git clone failed. Check that the repository URL is correct and that Colab can access it.\n" + (clone.stderr or clone.stdout)[-4000:])
-ROOT = target
+# Prefer the project ZIP/folder already uploaded to Colab. Clone only if no
+# usable local project is present.
+def is_project(folder):
+    folder = pathlib.Path(folder)
+    return all((folder / rel).is_file() for rel in
+               ("server/package.json", "client/package.json", "speech/requirements.txt"))
+
+candidates = []
+if os.getenv("CAREPILOT_ROOT"):
+    candidates.append(pathlib.Path(os.environ["CAREPILOT_ROOT"]))
+candidates.extend([CONTENT / "carepilot-upgraded", CONTENT / "carepilot-ai-upgraded"])
+ROOT = next((p for p in candidates if is_project(p)), None)
+
+if ROOT is None:
+    print("No extracted CarePilot project found. Upload your project ZIP now.")
+    uploaded = files.upload()
+    zip_names = [name for name in uploaded if name.lower().endswith(".zip")]
+    if zip_names:
+        archive = zipfile.ZipFile(CONTENT / zip_names[0])
+        extract_dir = CONTENT / "carepilot-upload"
+        if extract_dir.exists():
+            shutil.rmtree(extract_dir)
+        extract_dir.mkdir(parents=True)
+        base = extract_dir.resolve()
+        for member in archive.infolist():
+            destination = (extract_dir / member.filename).resolve()
+            if not destination.is_relative_to(base):
+                raise ValueError("Unsafe path found in uploaded ZIP.")
+        archive.extractall(extract_dir)
+        ROOT = next((p for p in [extract_dir, *extract_dir.rglob("*")] if p.is_dir() and is_project(p)), None)
+
+if ROOT is None:
+    print("No valid ZIP found; cloning the configured GitHub repository.")
+    target = pathlib.Path(os.getenv("CAREPILOT_ROOT", str(CONTENT / "carepilot-source")))
+    if target.exists():
+        shutil.rmtree(target)
+    clone = subprocess.run(["git", "clone", "--depth", "1", repo, str(target)], text=True, capture_output=True)
+    if clone.returncode != 0:
+        raise RuntimeError("Git clone failed. Check the repository URL or upload a project ZIP.\\n" + (clone.stderr or clone.stdout)[-4000:])
+    ROOT = target
 
 ROOT = pathlib.Path(ROOT).resolve()
 SERVER, CLIENT, SPEECH = ROOT / "server", ROOT / "client", ROOT / "speech"
-for required in [SERVER / "package.json", CLIENT / "package.json", SPEECH / "requirements.txt"]:
-    if not required.exists(): raise FileNotFoundError(f"Required project file is missing: {required}")
+if not is_project(ROOT):
+    raise FileNotFoundError(f"CarePilot project files are incomplete in: {ROOT}")
 print("Project:", ROOT)
 
 # System packages, FFmpeg and Node.js.
@@ -120,15 +156,33 @@ else:
 ollama_model = os.getenv("OLLAMA_MODEL","qwen2.5:3b")
 run([ollama_bin,"pull",ollama_model])
 
-# Allow Colab's generated proxy hostname in Vite (temporary development server only).
+# Deterministic Vite config for Colab's HTTPS port proxy.
+# HMR WebSockets are disabled because Colab does not reliably tunnel Vite's
+# development WebSocket. HTTP preview still works; refresh after code changes.
 vite_config = CLIENT / "vite.config.js"
-if vite_config.exists():
-    vite_text = vite_config.read_text()
-    if "allowedHosts" not in vite_text:
-        vite_text = re.sub(r"server\s*:\s*\{", "server: { allowedHosts: true,", vite_text, count=1)
-    if "hmr:false" not in vite_text and "hmr: false" not in vite_text:
-        vite_text = re.sub(r"server\s*:\s*\{", "server: { hmr: false,", vite_text, count=1)
-    vite_config.write_text(vite_text)
+vite_config.write_text("""import {defineConfig} from 'vite';
+import react from '@vitejs/plugin-react';
+
+export default defineConfig({
+  plugins: [react()],
+  server: {
+    host: '0.0.0.0',
+    port: 5173,
+    strictPort: true,
+    allowedHosts: true,
+    hmr: false,
+    watch: { usePolling: true, interval: 1000 },
+    proxy: {
+      '/api': { target: 'http://127.0.0.1:5000', changeOrigin: true },
+      '/speech': {
+        target: 'http://127.0.0.1:8001',
+        changeOrigin: true,
+        rewrite: path => path.replace(/^\\/speech/, '')
+      }
+    }
+  }
+});
+""")
 
 # Patch frontend auth handling for Colab reloads and stable JWTs.
 main_js = CLIENT / "src" / "main.jsx"
@@ -153,6 +207,8 @@ secret_file = CONTENT / "carepilot-jwt-secret"
 if not secret_file.exists():
     secret_file.write_text(secrets.token_urlsafe(48))
 stable_jwt_secret = os.getenv("JWT_SECRET") or secret_file.read_text().strip()
+if len(stable_jwt_secret) < 32:
+    raise ValueError("JWT_SECRET must contain at least 32 characters.")
 env = os.environ.copy()
 env.update({
     "PORT":"5000",
@@ -165,8 +221,7 @@ env.update({
     "WHISPER_COMPUTE_TYPE":whisper_compute,
     "PYTHONUNBUFFERED":"1",
 })
-if mongo: env["MONGODB_URI"] = mongo
-else: env.pop("MONGODB_URI",None)
+env["MONGODB_URI"] = mongo
 # The API .env is server-only and ignored by git. Mongo URI is omitted in local mode.
 env_lines = [f"{k}={v}" for k,v in env.items() if k in {"PORT","JWT_SECRET","OLLAMA_URL","OLLAMA_MODEL","SPEECH_SERVICE_URL","MONGODB_URI"}]
 (SERVER / ".env").write_text("\n".join(env_lines)+"\n")
@@ -200,9 +255,21 @@ def wait_http(url, label, timeout=240):
                 if response.status==200: print(label,"ready:",body[:300]); return
         except Exception as exc: last=str(exc)
         time.sleep(3)
+    for service, (proc, handle, logfile) in logs.items():
+        if proc.poll() is not None:
+            try:
+                tail = pathlib.Path(logfile).read_text(errors="replace")[-4000:]
+            except Exception:
+                tail = "(log unavailable)"
+            raise RuntimeError(f"{service} process exited with code {proc.returncode}. Log tail:\\n{tail}")
     raise RuntimeError(f"{label} did not start: {last}. See its log file.")
 
 wait_http("http://127.0.0.1:5000/api/health","Express API")
+import json as _json, urllib.request as _urlrequest
+with _urlrequest.urlopen("http://127.0.0.1:5000/api/health", timeout=5) as _r:
+    _health = _json.loads(_r.read().decode())
+if _health.get("db") != "atlas":
+    raise RuntimeError("MongoDB Atlas was requested, but the API did not connect to Atlas.")
 wait_http("http://127.0.0.1:8001/api/health","Whisper speech service",timeout=600)
 wait_http("http://127.0.0.1:5173/","React frontend")
 print("Opening the Colab frontend proxy…")
@@ -214,5 +281,5 @@ display(HTML(f'''<h2>CarePilot AI services are running</h2>
 <p><b>Backend API:</b> <a href="{api_url}" target="_blank">Open Express API</a></p>
 <p><b>Speech service:</b> <a href="{speech_url}" target="_blank">Open Whisper service</a></p>'''))
 print("Login: doctor@carepilot.demo / CarePilot123!")
-print("MongoDB:", "Atlas" if mongo else "local JSON demo mode (persistent at server/data/carepilot-local.json)")
+print("MongoDB: Atlas connection configured (URI hidden)")
 print("Logs: /content/carepilot-api.log · /content/carepilot-speech.log · /content/carepilot-web.log · /content/carepilot-ollama.log")

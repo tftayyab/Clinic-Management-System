@@ -12,7 +12,11 @@ const app = express();
 app.use(cors({origin:true,credentials:true}));
 app.use(express.json({limit:'5mb'}));
 const PORT = Number(process.env.PORT || 5000);
-const SECRET = process.env.JWT_SECRET || 'prototype-secret-change-me';
+const SECRET = process.env.JWT_SECRET;
+if (!SECRET || SECRET.length < 32) {
+ console.error('JWT_SECRET is missing or too short. Set a private secret of at least 32 characters.');
+ process.exit(1);
+}
 const DB_FILE = process.env.LOCAL_DATA_FILE || path.resolve('data/carepilot-local.json');
 const schema = new mongoose.Schema({type:String,doctorId:String,data:mongoose.Schema.Types.Mixed,createdAt:{type:Date,default:Date.now}});
 const Record = mongoose.models.Record || mongoose.model('Record',schema);
@@ -80,7 +84,7 @@ app.post('/api/records/:type',auth,async(req,res)=>{
  const allowed=['note','patient','appointment','lab','followup','transaction'];
  if(!allowed.includes(req.params.type)) return res.status(400).json({error:'Unsupported record type'});
  const data={...req.body};
- if(req.params.type==='note' && data.status!=='Doctor approved') return res.status(400).json({error:'Only doctor-approved notes can be saved'});
+ if(req.params.type==='note' && (data.status!=='Doctor approved' || req.user.role!=='doctor')) return res.status(403).json({error:'Only a signed-in doctor can approve and save clinical notes'});
  res.status(201).json(await addRecord(req.params.type,data,doctorFor(req.user)));
 });
 app.put('/api/records/:type/:id',auth,async(req,res)=>{
@@ -117,6 +121,12 @@ app.get('/api/analytics',auth,async(req,res)=>{
 app.get('/api/reports/:patientId',auth,async(req,res)=>{
  const rows=await allRecords(doctorFor(req.user),'lab');res.json(rows.filter(x=>x.data.patientId===req.params.patientId).map(x=>x.data));
 });
+app.use((err,req,res,next)=>{
+ console.error('Unhandled API error:',err);
+ if(res.headersSent)return next(err);
+ res.status(500).json({error:'Internal server error'});
+});
+
 async function start(){
  if(process.env.MONGODB_URI){
   try{

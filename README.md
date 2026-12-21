@@ -10,7 +10,7 @@ This is an upgrade to the supplied React + Vite / Express / MongoDB / Ollama pro
 - Added a final full-recording pass after Stop.
 - Improved the Ollama prompt for English structured medical notes, attribution, uncertainty, and non-invention.
 - Notes still require the doctor to approve them before saving.
-- Added a local JSON persistence fallback when MongoDB Atlas is not configured. Atlas remains optional.
+- Kept local JSON persistence available for a separate local development setup. The Colab launcher now requires MongoDB Atlas and fails clearly rather than silently switching databases.
 - Replaced the brittle Colab launcher and added a notebook.
 
 ## Transcription behaviour: near-live, not word-by-word streaming
@@ -50,8 +50,7 @@ No external repository code is copied into this project. The speech service uses
 
 1. Open `CarePilot_Colab.ipynb` in Google Colab.
 2. Select **Runtime → Change runtime type** and choose a GPU if available.
-3. Run the first setup cell.
-4. Upload this project ZIP when asked.
+3. Run the first setup cell. If the project folder is not already extracted in `/content`, the cell asks you to upload this project ZIP.
 5. Optionally paste your MongoDB Atlas URI. Press Enter to use local JSON mode.
 6. Wait for Express, Whisper and Vite health checks to pass.
 7. Open the CarePilot preview link.
@@ -132,7 +131,7 @@ cp .env.example .env
 npm start
 ```
 
-When `MONGODB_URI` is absent, local JSON data is stored at `server/data/carepilot-local.json`. Demo records are seeded only when that local file has no records. Existing local records are not overwritten. If Atlas is configured, the backend connects to Atlas and seeds demo records only when the demo doctor's record collection is empty.
+For standalone local development, the backend can still use `server/data/carepilot-local.json` when no MongoDB URI is set. The Colab launcher always asks for an Atlas URI and verifies the API reports `db: atlas`; if Atlas is unavailable, startup stops instead of creating a second, disconnected local dataset. Existing Atlas records are not overwritten; demo records are seeded only when the demo doctor's collection is empty.
 
 ### 4. React frontend
 
@@ -182,3 +181,13 @@ The current near-live approach reprocesses the entire accumulated audio approxim
 The Colab launcher now keeps a stable JWT signing secret in `/content/carepilot-jwt-secret` across notebook reruns, stops stale listeners on ports 5000/8001/5173 before starting services, and patches the frontend Axios client to read the current token from localStorage on every request. A transient bootstrap/network failure no longer clears the user's session; only an actual HTTP 401 invalidates the session. The Colab Vite configuration allows proxy hosts and disables HMR WebSockets because Colab's HTTPS proxy may reject Vite's direct WebSocket handshake. Refresh the page after frontend code changes.
 
 **Credential warning:** Never commit MongoDB credentials to GitHub or paste them into public notebooks. If a database password has been exposed in chat, rotate it in MongoDB Atlas and use the replacement only in the private Colab cell / environment.
+
+
+## Colab fixes in this package
+
+- The launcher securely prompts for the MongoDB Atlas URI at runtime and does not print it.
+- Atlas connection failures stop startup; they do not silently create a local JSON database.
+- The JWT signing secret is kept in `/content/carepilot-jwt-secret` across reruns in the same Colab runtime. If the runtime is reset, the browser may need a fresh login.
+- Vite HMR WebSockets are disabled for the Colab proxy; refresh the preview after frontend code changes.
+- Frontend dependencies are pinned and a production `npm run build` script is included.
+- A stale/invalid token is cleared on an actual 401 response; transient network errors are logged without deleting the session.
