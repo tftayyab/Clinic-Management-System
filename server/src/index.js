@@ -1,42 +1,143 @@
-
 import express from 'express';
 import cors from 'cors';
 import mongoose from 'mongoose';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import morgan from 'morgan';
 import dotenv from 'dotenv';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 dotenv.config();
-const app=express(); app.use(cors({origin:true,credentials:true})); app.use(express.json({limit:'5mb'})); app.use(morgan('dev'));
-const PORT=process.env.PORT||5000, SECRET=process.env.JWT_SECRET||'prototype-secret-change-me';
-const schema=new mongoose.Schema({type:String, doctorId:String, data:mongoose.Schema.Types.Mixed, createdAt:{type:Date,default:Date.now}});
-const Record=mongoose.model('Record',schema);
-const User=mongoose.model('User',new mongoose.Schema({name:String,email:{type:String,unique:true},password:String,role:String,doctorId:String}));
-const demo=[
+
+const app = express();
+app.use(cors({origin:true,credentials:true}));
+app.use(express.json({limit:'5mb'}));
+const PORT = Number(process.env.PORT || 5000);
+const SECRET = process.env.JWT_SECRET || 'prototype-secret-change-me';
+const DB_FILE = process.env.LOCAL_DATA_FILE || path.resolve('data/carepilot-local.json');
+const schema = new mongoose.Schema({type:String,doctorId:String,data:mongoose.Schema.Types.Mixed,createdAt:{type:Date,default:Date.now}});
+const Record = mongoose.models.Record || mongoose.model('Record',schema);
+const User = mongoose.models.User || mongoose.model('User',new mongoose.Schema({name:String,email:{type:String,unique:true},password:String,role:String,doctorId:String}));
+let mongoReady = false;
+let local = {users:[], records:[]};
+
+const demoUsers = [
  {name:'Dr. Ayesha Khan',email:'doctor@carepilot.demo',password:'CarePilot123!',role:'doctor'},
  {name:'Sara Ahmed',email:'assistant@carepilot.demo',password:'CarePilot123!',role:'assistant',doctorId:'doctor@carepilot.demo'},
  {name:'Ali Raza',email:'patient@carepilot.demo',password:'CarePilot123!',role:'patient',doctorId:'doctor@carepilot.demo'}
 ];
-async function seed(){for(const u of demo){if(!await User.findOne({email:u.email})){await User.create({...u,password:await bcrypt.hash(u.password,10)});}}}
-function auth(req,res,next){try{const t=(req.headers.authorization||'').replace('Bearer ','');req.user=jwt.verify(t,SECRET);next()}catch{return res.status(401).json({error:'Please log in'})}}
-function role(...roles){return(req,res,next)=>roles.includes(req.user.role)?next():res.status(403).json({error:'Not allowed'})}
-const add=async(type,data,doctorId='doctor@carepilot.demo')=>Record.create({type,data,doctorId});
-app.get('/api/health',(_,r)=>r.json({ok:true,db:mongoose.connection.readyState===1?'connected':'demo-mode'}));
-app.post('/api/auth/login',async(req,res)=>{const u=await User.findOne({email:req.body.email});if(!u||!await bcrypt.compare(req.body.password,u.password))return res.status(401).json({error:'Invalid login'});const token=jwt.sign({id:u._id,name:u.name,email:u.email,role:u.role,doctorId:u.doctorId||u.email},SECRET,{expiresIn:'12h'});res.json({token,user:{name:u.name,email:u.email,role:u.role}})});
-app.get('/api/bootstrap',auth,async(req,res)=>{const doctorId=req.user.role==='doctor'?req.user.email:(req.user.doctorId||'doctor@carepilot.demo');let rows=await Record.find({doctorId}).sort({createdAt:-1}).lean();if(!rows.length){await seedDemoRecords(doctorId);rows=await Record.find({doctorId}).sort({createdAt:-1}).lean()}res.json({user:req.user,patients:rows.filter(x=>x.type==='patient').map(x=>x.data),appointments:rows.filter(x=>x.type==='appointment').map(x=>x.data),notes:rows.filter(x=>x.type==='note').map(x=>x.data),labs:rows.filter(x=>x.type==='lab').map(x=>x.data),followups:rows.filter(x=>x.type==='followup').map(x=>x.data),transactions:rows.filter(x=>x.type==='transaction').map(x=>x.data)})});
-async function seedDemoRecords(d){const p=[{id:'P-1001',name:'Ali Raza',age:28,phone:'0300-0000001',gender:'Male',allergies:'None known',history:'Seasonal flu (2025), mild fever last winter'},{id:'P-1002',name:'Hira Noor',age:34,phone:'0300-0000002',gender:'Female',allergies:'Penicillin',history:'Migraine; previous CBC normal'},{id:'P-1003',name:'Usman Tariq',age:46,phone:'0300-0000003',gender:'Male',allergies:'None known',history:'Hypertension follow-up'}];for(const x of p)await add('patient',x,d);
-const today=new Date().toISOString().slice(0,10);for(const [i,x] of p.entries()){await add('appointment',{id:'A-'+(201+i),patientId:x.id,patient:x.name,date:today,time:['09:30','10:15','11:00'][i],status:i===2?'Completed':'Upcoming',reason:['Fever and cough','Headache follow-up','Blood pressure review'][i]},d);await add('transaction',{id:'T-'+i,patient:x.name,amount:1500,date:today},d)}
-await add('lab',{id:'L-501',patientId:'P-1001',patient:'Ali Raza',test:'Complete Blood Count',status:'Report Ready',result:'Demo report: values within expected range. Clinician review required.',date:today},d);
-await add('followup',{id:'F-301',patient:'Hira Noor',patientId:'P-1002',due:today,status:'Due',channel:'WhatsApp'},d)}
-app.post('/api/records/:type',auth,async(req,res)=>{const d=req.user.role==='doctor'?req.user.email:(req.user.doctorId||'doctor@carepilot.demo');const x=await add(req.params.type,req.body,d);res.status(201).json(x.data)});
-app.put('/api/records/:type/:id',auth,async(req,res)=>{const d=req.user.role==='doctor'?req.user.email:(req.user.doctorId||'doctor@carepilot.demo');const x=await Record.findOne({type:req.params.type,doctorId:d,'data.id':req.params.id});if(!x)return res.status(404).json({error:'Record not found'});x.data={...x.data,...req.body};await x.save();res.json(x.data)});
-app.post('/api/ai/:task',auth,async(req,res)=>{const {text='',patient={}}=req.body;const prompts={
-scribe:`Create a draft SOAP clinical note from this consultation transcript. Do not invent facts. Mark missing details as "Not stated". Keep it concise. Return headings Subjective, Objective, Assessment (doctor to confirm), Plan (doctor to confirm). Transcript:\n${text}`,
-history:`Summarize this patient's supplied history for a clinician. Do not diagnose. Highlight allergies and prior tests. Data:\n${JSON.stringify(patient)}`,
-recommend:`Read the consultation text and list only possible investigations a clinician may consider, with a short reason and uncertainty. Do not diagnose, prescribe, or place orders. Clearly say clinician approval is required.\n${text}`,
-forecast:`Give a simple clinic demand planning insight from this historical sample. State that this is not a reliable prediction and list limitations.\n${text}`};
-const prompt=prompts[req.params.task];if(!prompt)return res.status(404).json({error:'Unknown AI task'});
-try{const r=await fetch(`${process.env.OLLAMA_URL||'http://127.0.0.1:11434'}/api/generate`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:process.env.OLLAMA_MODEL||'qwen2.5:7b',prompt,stream:false})});if(!r.ok)throw new Error('Ollama is not responding');const j=await r.json();res.json({result:j.response||'No response'})}catch(e){res.json({result:'AI service is unavailable. Start Ollama and load the configured model.\\n\\n'+e.message,offline:true})}});
-app.get('/api/analytics',auth,async(req,res)=>{const d=req.user.role==='doctor'?req.user.email:(req.user.doctorId||'doctor@carepilot.demo');const rows=await Record.find({doctorId:d,type:'transaction'}).lean();const total=rows.reduce((s,x)=>s+Number(x.data.amount||0),0);res.json({revenue:total,visits:rows.length,average:rows.length?Math.round(total/rows.length):0,transactions:rows.map(x=>x.data)})});
-app.get('/api/reports/:patientId',auth,async(req,res)=>{const d=req.user.role==='doctor'?req.user.email:(req.user.doctorId||'doctor@carepilot.demo');const rows=await Record.find({doctorId:d,type:'lab','data.patientId':req.params.patientId}).lean();res.json(rows.map(x=>x.data))});
-app.listen(PORT,async()=>{try{if(process.env.MONGODB_URI){await mongoose.connect(process.env.MONGODB_URI);await seed();console.log('MongoDB connected')}else console.log('No MongoDB URI: database features require Atlas; API still starts.')}catch(e){console.error('MongoDB connection error:',e.message)}console.log(`API listening on ${PORT}`)});
+const demoPatients = [
+ {id:'P-1001',name:'Ali Raza',age:28,phone:'0300-0000001',gender:'Male',allergies:'None known',history:'Seasonal flu (2025), mild fever last winter'},
+ {id:'P-1002',name:'Hira Noor',age:34,phone:'0300-0000002',gender:'Female',allergies:'Penicillin',history:'Migraine; previous CBC normal'},
+ {id:'P-1003',name:'Usman Tariq',age:46,phone:'0300-0000003',gender:'Male',allergies:'None known',history:'Hypertension follow-up'}
+];
+async function saveLocal(){await fs.mkdir(path.dirname(DB_FILE),{recursive:true});await fs.writeFile(DB_FILE,JSON.stringify(local,null,2));}
+async function loadLocal(){
+ try { local=JSON.parse(await fs.readFile(DB_FILE,'utf8')); }
+ catch { local={users:[],records:[]}; }
+ for(const u of demoUsers){
+  if(!local.users.some(x=>x.email===u.email)) local.users.push({...u,password:await bcrypt.hash(u.password,10)});
+ }
+ // Seed demo records only for a brand-new local data file; never overwrite existing records.
+ if(local.records.length===0){
+  const d='doctor@carepilot.demo', today=new Date().toISOString().slice(0,10);
+  for(const p of demoPatients) local.records.push({type:'patient',doctorId:d,data:p,createdAt:new Date().toISOString()});
+  for(let i=0;i<demoPatients.length;i++){
+   const p=demoPatients[i];
+   local.records.push({type:'appointment',doctorId:d,data:{id:'A-'+(201+i),patientId:p.id,patient:p.name,date:today,time:['09:30','10:15','11:00'][i],status:i===2?'Completed':'Upcoming',reason:['Fever and cough','Headache follow-up','Blood pressure review'][i]},createdAt:new Date().toISOString()});
+   local.records.push({type:'transaction',doctorId:d,data:{id:'T-'+i,patient:p.name,amount:1500,date:today},createdAt:new Date().toISOString()});
+  }
+  local.records.push({type:'lab',doctorId:d,data:{id:'L-501',patientId:'P-1001',patient:'Ali Raza',test:'Complete Blood Count',status:'Report Ready',result:'Demo report: values within expected range. Clinician review required.',date:today},createdAt:new Date().toISOString()});
+  local.records.push({type:'followup',doctorId:d,data:{id:'F-301',patient:'Hira Noor',patientId:'P-1002',due:today,status:'Due',channel:'WhatsApp'},createdAt:new Date().toISOString()});
+ }
+ await saveLocal();
+}
+const doctorFor = u => u.role==='doctor' ? u.email : (u.doctorId || 'doctor@carepilot.demo');
+async function allRecords(doctorId,type){
+ if(mongoReady) return (await Record.find({doctorId,...(type?{type}:{})}).sort({createdAt:-1}).lean()).map(x=>({type:x.type,data:x.data,createdAt:x.createdAt}));
+ return local.records.filter(x=>x.doctorId===doctorId && (!type||x.type===type)).sort((a,b)=>new Date(b.createdAt)-new Date(a.createdAt));
+}
+async function addRecord(type,data,doctorId){
+ if(mongoReady){await Record.create({type,data,doctorId});return data;}
+ local.records.push({type,data,doctorId,createdAt:new Date().toISOString()});await saveLocal();return data;
+}
+function auth(req,res,next){try{const token=(req.headers.authorization||'').replace(/^Bearer\s+/,'');req.user=jwt.verify(token,SECRET);next();}catch{return res.status(401).json({error:'Please log in'});}}
+app.get('/api/health',(_,res)=>res.json({ok:true,db:mongoReady?'atlas':'local-file',speechUrl:process.env.SPEECH_SERVICE_URL||'http://127.0.0.1:8001'}));
+app.post('/api/auth/login',async(req,res)=>{
+ const email=String(req.body.email||'').toLowerCase();
+ const u=mongoReady?await User.findOne({email}):local.users.find(x=>x.email===email);
+ if(!u||!await bcrypt.compare(req.body.password||'',u.password)) return res.status(401).json({error:'Invalid login'});
+ const user={id:u._id||u.email,name:u.name,email:u.email,role:u.role,doctorId:u.doctorId||u.email};
+ const token=jwt.sign(user,SECRET,{expiresIn:'12h'});
+ res.json({token,user:{name:u.name,email:u.email,role:u.role}});
+});
+app.get('/api/bootstrap',auth,async(req,res)=>{
+ const rows=await allRecords(doctorFor(req.user));
+ const result={user:req.user};
+ for(const type of ['patient','appointment','note','lab','followup','transaction']) result[type==='patient'?'patients':type==='appointment'?'appointments':type==='followup'?'followups':type==='transaction'?'transactions':type==='note'?'notes':'labs']=rows.filter(x=>x.type===type).map(x=>x.data);
+ res.json(result);
+});
+app.post('/api/records/:type',auth,async(req,res)=>{
+ const allowed=['note','patient','appointment','lab','followup','transaction'];
+ if(!allowed.includes(req.params.type)) return res.status(400).json({error:'Unsupported record type'});
+ const data={...req.body};
+ if(req.params.type==='note' && data.status!=='Doctor approved') return res.status(400).json({error:'Only doctor-approved notes can be saved'});
+ res.status(201).json(await addRecord(req.params.type,data,doctorFor(req.user)));
+});
+app.put('/api/records/:type/:id',auth,async(req,res)=>{
+ const d=doctorFor(req.user), id=req.params.id;
+ if(mongoReady){
+  const x=await Record.findOne({type:req.params.type,doctorId:d,'data.id':id});
+  if(!x)return res.status(404).json({error:'Record not found'});
+  x.data={...x.data,...req.body};await x.save();return res.json(x.data);
+ }
+ const x=local.records.find(x=>x.type===req.params.type&&x.doctorId===d&&x.data.id===id);
+ if(!x)return res.status(404).json({error:'Record not found'});
+ x.data={...x.data,...req.body};await saveLocal();res.json(x.data);
+});
+app.post('/api/ai/:task',auth,async(req,res)=>{
+ const {text='',patient={}}=req.body;
+ const common=`You are a careful clinical documentation assistant. The source may contain Urdu (including Urdu script), English, and mixed Urdu-English. Understand the original meaning and write the entire medical note in clear English. Do not translate away uncertainty. Never invent symptoms, duration, history, medication names, examination findings, diagnosis, tests, or treatment. Distinguish patient-reported statements from clinician-observed findings. A diagnosis is included only if explicitly stated or confirmed by the doctor. Never prescribe medication. Mark missing information "Not stated" and ambiguous information "Unclear — doctor confirmation required". This is a draft for clinician review, not a diagnosis or order.`;
+ const prompts={
+ scribe:`${common}\nCreate structured English clinical documentation with these headings: Patient complaints; Symptoms and duration; Medical history; Current medications; Relevant examination findings; Doctor's assessment; Diagnosis (only if stated/confirmed); Recommended tests (only if mentioned); Treatment plan (only if stated); Follow-up instructions. Preserve the distinction between what the patient says and what the doctor confirms. Transcript:\n${text}`,
+ history:`${common}\nSummarize only the supplied patient history in English. Do not diagnose. Highlight allergies and prior tests. Data:\n${JSON.stringify(patient)}`,
+ recommend:`${common}\nList only possible investigations a clinician may consider based on the supplied information. Give a short rationale and uncertainty. Do not diagnose, prescribe, or place orders. Clearly require clinician approval.\n${text}`,
+ forecast:`Give a simple clinic demand planning insight from this historical sample. State that this is not a reliable prediction and list limitations.\n${text}`
+ };
+ const prompt=prompts[req.params.task];if(!prompt)return res.status(404).json({error:'Unknown AI task'});
+ try{
+  const r=await fetch(`${process.env.OLLAMA_URL||'http://127.0.0.1:11434'}/api/generate`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:process.env.OLLAMA_MODEL||'qwen2.5:7b',prompt,stream:false})});
+  if(!r.ok)throw new Error(`Ollama returned HTTP ${r.status}`);
+  const j=await r.json();res.json({result:j.response||'No response'});
+ }catch(e){res.status(503).json({error:'AI service unavailable. Check that Ollama is running and the configured model is downloaded.',detail:e.message});}
+});
+app.get('/api/analytics',auth,async(req,res)=>{
+ const rows=await allRecords(doctorFor(req.user),'transaction'),total=rows.reduce((s,x)=>s+Number(x.data.amount||0),0);
+ res.json({revenue:total,visits:rows.length,average:rows.length?Math.round(total/rows.length):0,transactions:rows.map(x=>x.data)});
+});
+app.get('/api/reports/:patientId',auth,async(req,res)=>{
+ const rows=await allRecords(doctorFor(req.user),'lab');res.json(rows.filter(x=>x.data.patientId===req.params.patientId).map(x=>x.data));
+});
+async function start(){
+ if(process.env.MONGODB_URI){
+  try{
+   await mongoose.connect(process.env.MONGODB_URI,{serverSelectionTimeoutMS:10000});mongoReady=true;
+   for(const u of demoUsers) if(!await User.findOne({email:u.email})) await User.create({...u,password:await bcrypt.hash(u.password,10)});
+   // Seed demo content only when this doctor's record collection is empty.
+   if(!await Record.exists({doctorId:'doctor@carepilot.demo'})){
+    const today=new Date().toISOString().slice(0,10);
+    const seedRows=[];
+    for(let i=0;i<demoPatients.length;i++){
+     const p=demoPatients[i];seedRows.push({type:'patient',doctorId:'doctor@carepilot.demo',data:p});
+     seedRows.push({type:'appointment',doctorId:'doctor@carepilot.demo',data:{id:'A-'+(201+i),patientId:p.id,patient:p.name,date:today,time:['09:30','10:15','11:00'][i],status:i===2?'Completed':'Upcoming',reason:['Fever and cough','Headache follow-up','Blood pressure review'][i]}});
+     seedRows.push({type:'transaction',doctorId:'doctor@carepilot.demo',data:{id:'T-'+i,patient:p.name,amount:1500,date:today}});
+    }
+    seedRows.push({type:'lab',doctorId:'doctor@carepilot.demo',data:{id:'L-501',patientId:'P-1001',patient:'Ali Raza',test:'Complete Blood Count',status:'Report Ready',result:'Demo report: values within expected range. Clinician review required.',date:today}});
+    seedRows.push({type:'followup',doctorId:'doctor@carepilot.demo',data:{id:'F-301',patient:'Hira Noor',patientId:'P-1002',due:today,status:'Due',channel:'WhatsApp'}});
+    await Record.insertMany(seedRows);
+   }
+   console.log('MongoDB Atlas connected');
+  }catch(e){console.error('MongoDB Atlas connection failed; continuing in local-file mode:',e.message);await loadLocal();}
+ }else{await loadLocal();console.log('MongoDB URI not set; using local JSON storage.');}
+ app.listen(PORT,'0.0.0.0',()=>console.log(`CarePilot API listening on ${PORT}`));
+}
+start().catch(e=>{console.error(e);process.exit(1);});
