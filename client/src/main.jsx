@@ -51,6 +51,142 @@ function createAudioRecorder(stream) {
   return new MediaRecorder(stream, supported ? { mimeType: supported } : undefined);
 }
 
+// Live waveform reads the real microphone MediaStream; it is not a decorative animation.
+function LiveAudioWaveform({ stream, active }) {
+  const canvasRef = useRef(null);
+  const [signalDetected, setSignalDetected] = useState(false);
+  const [visualizerError, setVisualizerError] = useState('');
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return undefined;
+    const context2d = canvas.getContext('2d');
+    if (!context2d) {
+      setVisualizerError('Canvas waveform is unavailable in this browser.');
+      return undefined;
+    }
+    let audioContext;
+    let source;
+    let analyser;
+    let frame = 0;
+    let lastSignalUpdate = 0;
+    let disposed = false;
+
+    const drawIdle = () => {
+      const ratio = window.devicePixelRatio || 1;
+      const width = Math.max(320, canvas.clientWidth || 320);
+      const height = 76;
+      canvas.width = Math.round(width * ratio);
+      canvas.height = Math.round(height * ratio);
+      context2d.setTransform(ratio, 0, 0, ratio, 0, 0);
+      context2d.clearRect(0, 0, width, height);
+      context2d.strokeStyle = '#d7e5e2';
+      context2d.lineWidth = 2;
+      context2d.beginPath();
+      context2d.moveTo(0, height / 2);
+      context2d.lineTo(width, height / 2);
+      context2d.stroke();
+    };
+
+    if (!active || !stream) {
+      drawIdle();
+      setSignalDetected(false);
+      setVisualizerError('');
+      return undefined;
+    }
+
+    const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextCtor) {
+      drawIdle();
+      setVisualizerError('This browser does not support a live waveform; microphone recording can still work.');
+      return undefined;
+    }
+
+    try {
+      audioContext = new AudioContextCtor();
+      analyser = audioContext.createAnalyser();
+      analyser.fftSize = 1024;
+      analyser.smoothingTimeConstant = 0.78;
+      source = audioContext.createMediaStreamSource(stream);
+      source.connect(analyser);
+      const samples = new Uint8Array(analyser.fftSize);
+
+      const draw = timestamp => {
+        if (disposed) return;
+        const ratio = window.devicePixelRatio || 1;
+        const width = Math.max(320, canvas.clientWidth || 320);
+        const height = 76;
+        if (canvas.width !== Math.round(width * ratio) || canvas.height !== Math.round(height * ratio)) {
+          canvas.width = Math.round(width * ratio);
+          canvas.height = Math.round(height * ratio);
+        }
+        context2d.setTransform(ratio, 0, 0, ratio, 0, 0);
+        context2d.clearRect(0, 0, width, height);
+        analyser.getByteTimeDomainData(samples);
+        let energy = 0;
+        context2d.beginPath();
+        for (let index = 0; index < samples.length; index += 1) {
+          const value = (samples[index] - 128) / 128;
+          energy += value * value;
+          const x = (index / (samples.length - 1)) * width;
+          const y = (height / 2) + value * (height * 0.40);
+          if (index === 0) context2d.moveTo(x, y);
+          else context2d.lineTo(x, y);
+        }
+        context2d.strokeStyle = '#159b80';
+        context2d.lineWidth = 2;
+        context2d.lineJoin = 'round';
+        context2d.stroke();
+        const rms = Math.sqrt(energy / samples.length);
+        if (timestamp - lastSignalUpdate > 250) {
+          setSignalDetected(rms > 0.012);
+          lastSignalUpdate = timestamp;
+        }
+        frame = window.requestAnimationFrame(draw);
+      };
+
+      const startDrawing = () => {
+        if (!disposed) frame = window.requestAnimationFrame(draw);
+      };
+      if (audioContext.state === 'suspended') {
+        audioContext.resume().then(startDrawing).catch(() => {
+          setVisualizerError('The browser paused the waveform analyser. Recording may still be active.');
+        });
+      } else {
+        startDrawing();
+      }
+      setVisualizerError('');
+    } catch (error) {
+      drawIdle();
+      setVisualizerError(`Waveform unavailable: ${error.message || 'audio analyser could not start'}`);
+    }
+
+    return () => {
+      disposed = true;
+      if (frame) window.cancelAnimationFrame(frame);
+      try { source?.disconnect(); } catch { /* already disconnected */ }
+      try { analyser?.disconnect(); } catch { /* not connected to output */ }
+      if (audioContext && audioContext.state !== 'closed') audioContext.close().catch(() => {});
+    };
+  }, [stream, active]);
+
+  return <div className={`live-waveform ${active ? 'is-active' : ''}`}>
+    <div className="waveform-heading">
+      <span className={`waveform-indicator ${active ? 'is-active' : ''}`} />
+      <b>LIVE MICROPHONE SIGNAL</b>
+      <span className={`waveform-signal ${signalDetected ? 'signal-on' : ''}`}>
+        {active ? (signalDetected ? 'Audio signal detected' : 'Mic connected · waiting for speech') : 'Microphone off'}
+      </span>
+    </div>
+    <canvas ref={canvasRef} className="waveform-canvas" aria-label="Live microphone waveform" />
+    <div className="waveform-footer">
+      <span>{visualizerError || (active ? 'This line shows the actual incoming microphone signal.' : 'Start recording to see live audio input.')}</span>
+      <span>Text updates after each finalized 5-second clip</span>
+    </div>
+  </div>;
+}
+
+
 function App() {
   const [token, setToken] = useState(localStorage.getItem('token') || '');
   const [user, setUser] = useState(readStoredUser());
@@ -67,6 +203,7 @@ function App() {
   const [query, setQuery] = useState('');
 
   const [recording, setRecording] = useState(false);
+  const [microphoneStream, setMicrophoneStream] = useState(null);
   const [startingRecording, setStartingRecording] = useState(false);
   const [finalizing, setFinalizing] = useState(false);
   const [hasUnfinalizedAudio, setHasUnfinalizedAudio] = useState(false);
@@ -195,6 +332,7 @@ function App() {
     enrollmentTimerRef.current = null;
     if (enrollmentRecorderRef.current && enrollmentRecorderRef.current.state !== 'inactive') enrollmentRecorderRef.current.stop();
     streamRef.current?.getTracks().forEach(track => track.stop());
+    setMicrophoneStream(null);
     enrollmentStreamRef.current?.getTracks().forEach(track => track.stop());
     failedClipsRef.current = [];
     clipQueueRef.current = Promise.resolve();
@@ -289,10 +427,12 @@ function App() {
       if (expectedGeneration !== sessionGenerationRef.current || !expectedToken || localStorage.getItem('token') !== expectedToken) return { ok: false, cancelled: true };
       if (!blob || blob.size === 0) return { ok: true, empty: true };
       try {
+        setSpeechStatus(`Uploading audio clip ${clipId + 1} (${Math.max(1, Math.round(blob.size / 1024))} KB)…`);
         const form = new FormData();
         const mimeType = blob.type || 'audio/webm';
         form.append('audio', blob, `carepilot-clip-${clipId}.${mimeExtension(mimeType)}`);
         form.append('final', 'true');
+        setSpeechStatus(`Transcribing audio clip ${clipId + 1}…`);
         const result = await speechRequest('/api/speech/api/transcribe', { method: 'POST', body: form });
         if (expectedGeneration !== sessionGenerationRef.current || localStorage.getItem('token') !== expectedToken) return { ok: false, cancelled: true };
         const clipSegments = (Array.isArray(result.segments) ? result.segments : []).map((segment, index) => ({
@@ -310,7 +450,7 @@ function App() {
         setTranscript(latestTranscriptRef.current);
         if (failedClipsRef.current.length === 0) {
           setSpeechError('');
-          setSpeechStatus(`Live transcript updated · ${Math.round(result.duration_seconds || 0)} sec processed`);
+          setSpeechStatus(result.text ? `Transcript updated from clip ${clipId + 1} · ${Math.round(result.duration_seconds || 0)} sec processed` : `Clip ${clipId + 1} processed; no speech detected in this clip.`);
         } else {
           setSpeechStatus(`${failedClipsRef.current.length} audio clip(s) still need retry`);
         }
@@ -325,7 +465,7 @@ function App() {
         failedClipsRef.current.push({ blob, offsetSeconds, clipId, expectedGeneration, expectedToken });
         setHasUnfinalizedAudio(true);
         setSpeechError(error.message || 'An audio segment could not be transcribed. It has been retained in memory for retry.');
-        setSpeechStatus('Audio segment needs retry');
+        setSpeechStatus(`Transcription failed for audio clip ${clipId + 1} · retry required`);
         return { ok: false };
       }
     };
@@ -397,6 +537,7 @@ function App() {
         const streamToStop = streamRef.current;
         streamToStop?.getTracks().forEach(track => track.stop());
         streamRef.current = null;
+        setMicrophoneStream(null);
         finishConsultationAfterAudio(expectedGeneration, expectedToken);
         stopRequestedRef.current = false;
       } else {
@@ -409,6 +550,7 @@ function App() {
           stopRequestedRef.current = true;
           stream.getTracks().forEach(track => track.stop());
           streamRef.current = null;
+          setMicrophoneStream(null);
           finishConsultationAfterAudio(expectedGeneration, expectedToken);
         }
       }
@@ -419,7 +561,7 @@ function App() {
         setSpeechStatus('Finalizing an audio clip for near-live transcription…');
         recorder.stop();
       }
-    }, 8000);
+    }, 5000);
   }
 
   async function retryFailedAudio() {
@@ -604,10 +746,11 @@ function App() {
         return;
       }
       streamRef.current = stream;
+      setMicrophoneStream(stream);
       startRecorderSegment(stream);
       setStartingRecording(false);
       setRecording(true);
-      setSpeechStatus('Recording · finalized audio clips will be transcribed about every 8 seconds');
+      setSpeechStatus('Recording · finalized audio clips will be transcribed about every 5 seconds');
       setConsultationStatus(`Recording consultation for ${selected.name}.`);
       if (!voiceAvailable || !voiceEnrolled) {
         setVoiceStatus('Voice matching is not fully enrolled. Speech transcription can continue, but unmatched speakers will be labelled Uncertain.');
@@ -616,6 +759,7 @@ function App() {
       stopRequestedRef.current = true;
       streamRef.current?.getTracks().forEach(track => track.stop());
       streamRef.current = null;
+      setMicrophoneStream(null);
       if (expectedGeneration !== sessionGenerationRef.current || localStorage.getItem('token') !== expectedToken || !expectedToken) return;
       setStartingRecording(false);
       setRecording(false);
@@ -635,13 +779,14 @@ function App() {
     if (currentRecorder) {
       setSpeechStatus('Stopping microphone and finalizing the last audio clip…');
       // MediaRecorder dispatches its final `stop` event asynchronously. If the
-      // 8-second timer has already stopped this clip, let that pending event
+      // 5-second timer has already stopped this clip, let that pending event
       // finish it rather than starting a new recorder on a stopped stream.
       if (currentRecorder.state !== 'inactive') currentRecorder.stop();
       return;
     }
     streamRef.current?.getTracks().forEach(track => track.stop());
     streamRef.current = null;
+    setMicrophoneStream(null);
     finishConsultationAfterAudio(sessionGenerationRef.current, activeSessionTokenRef.current);
     stopRequestedRef.current = false;
   }
@@ -927,7 +1072,8 @@ function App() {
               <label className="consent-line patient-consent"><input type="checkbox" checked={patientConsent} onChange={event => setPatientConsent(event.target.checked)} disabled={recording || startingRecording} /> I confirm that the selected patient has consented to this consultation recording.</label>
 
               <div className="scribe-controls">
-                <div className="record-state"><span className={recording ? 'record-dot active' : 'record-dot'} /><div><b>{recording ? 'Recording active' : startingRecording ? 'Waiting for microphone permission…' : finalizing ? 'Finalizing consultation…' : speechStatus}</b><small>Near-live transcription · Urdu and English auto-detection</small></div></div>
+                <div className="record-state"><span className={recording ? 'record-dot active' : 'record-dot'} /><div><b>{recording ? 'Recording active' : startingRecording ? 'Waiting for microphone permission…' : finalizing ? 'Finalizing consultation…' : speechStatus}</b><small>{recording ? speechStatus : 'Near-live transcription · Urdu and English auto-detection'}</small></div></div>
+                <LiveAudioWaveform stream={microphoneStream} active={recording || startingRecording} />
                 <div className="actions">
                   <button className="secondary" disabled={recording || startingRecording || finalizing || enrolling || hasUnfinalizedAudio || !selected || !patientConsent} onClick={startMic}><Mic size={16} /> Start Recording</button>
                   <button className="secondary stop-button" disabled={!recording} onClick={stopMic}>Stop Recording</button>
@@ -938,7 +1084,7 @@ function App() {
               {speechError && <div className="speech-error" role="alert"><AlertCircle size={16} />{speechError}</div>}
               <div className="consultation-status">{consultationStatus}</div>
 
-              <div className="section-title-row"><h3>Consultation transcript</h3><span className="small-note">Edit the text before approving the note. For speaker labels, edit individual segments below; changing the full text clears the old segment attribution.</span></div>
+              <div className="section-title-row"><h3>{recording ? 'Live consultation transcript' : 'Consultation transcript'}</h3><span className="small-note">Recognized text appears here after each 5-second audio clip is sent to Whisper. Edit the text before approving the note. For speaker labels, edit individual segments below; changing the full text clears the old segment attribution.</span></div>
               <textarea rows="8" value={transcript} disabled={recording || finalizing || hasUnfinalizedAudio} onChange={event => { const value = event.target.value; setTranscript(value); latestTranscriptRef.current = value; transcriptEditedRef.current = true; setSegments([]); latestSegmentsRef.current = []; setActions([]); setCompletionCandidates([]); handledCompletionRef.current.clear(); setMeasurements([]); latestAnalysisRef.current = null; setAi(''); setAiError(''); setAnalysisSource('The full transcript was edited. Previous speaker labels, measurements, and checklist suggestions were cleared because they no longer map reliably to the edited text.'); setConsultationStatus('Transcript edited. Generate a new clinical note and review the updated content.'); }} placeholder="The recognized consultation transcript will appear here. You can also type or correct it manually." />
 
               {segments.length > 0 && <details className="segment-review">

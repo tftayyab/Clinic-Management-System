@@ -13,9 +13,10 @@ import os
 import secrets
 import subprocess
 import tempfile
+import ctypes
 from pathlib import Path
 from typing import Optional
-
+import av
 import numpy as np
 import soundfile as sf
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
@@ -44,6 +45,7 @@ whisper_model: Optional[WhisperModel] = None
 whisper_model_error: Optional[str] = None
 speaker_model = None
 speaker_model_error: Optional[str] = None
+whisper_runtime_note: Optional[str] = None
 
 
 def require_internal_access(
@@ -58,7 +60,26 @@ def require_internal_access(
 
 @app.on_event("startup")
 def load_whisper_model() -> None:
-    global whisper_model, whisper_model_error
+    global whisper_model, whisper_model_error, whisper_runtime_note, DEVICE, COMPUTE_TYPE
+    # Last line of defence: if this service was started outside the Colab
+    # launcher, never let a missing CUDA userspace library break transcription.
+    if DEVICE == "cuda":
+        missing_cuda = []
+        for library in ("libcublas.so.12", "libcudnn.so.9"):
+            try:
+                ctypes.CDLL(library)
+            except OSError:
+                missing_cuda.append(library)
+        if missing_cuda:
+            whisper_runtime_note = (
+                "CUDA runtime libraries unavailable (" + ", ".join(missing_cuda)
+                + "); Whisper has safely fallen back to CPU INT8."
+            )
+            logger.warning(whisper_runtime_note)
+            DEVICE = "cpu"
+            COMPUTE_TYPE = "int8"
+        else:
+            whisper_runtime_note = "CUDA 12 cuBLAS and cuDNN 9 libraries loaded."
     try:
         whisper_model = WhisperModel(
             MODEL_NAME,
@@ -138,12 +159,25 @@ def voice_status(doctor_id: str, attempt_load: bool = False) -> dict:
 
 @app.get("/api/health")
 def health():
+    av_version = getattr(av, "__version__", "unknown")
+    try:
+        av_major = int(str(av_version).split(".", 1)[0])
+    except (TypeError, ValueError):
+        av_major = -1
+    decoder_compatible = 0 <= av_major < 19
+    compatibility_error = None if decoder_compatible else (
+        f"PyAV {av_version} is not compatible with this faster-whisper decoder. "
+        "Install av>=18.1.1,<19 and restart the speech service."
+    )
     return {
-        "ok": whisper_model is not None,
+        "ok": whisper_model is not None and decoder_compatible,
         "model": MODEL_NAME,
         "device": DEVICE,
         "compute_type": COMPUTE_TYPE,
-        "error": whisper_model_error,
+        "error": whisper_model_error or compatibility_error,
+        "av_version": av_version,
+        "decoder_compatible": decoder_compatible,
+        "runtime_note": whisper_runtime_note,
         "voice_recognition_loaded": speaker_model is not None,
         "internal_auth_configured": bool(INTERNAL_TOKEN),
     }
@@ -394,8 +428,17 @@ async def transcribe(audio: UploadFile = File(...), final: bool = Form(False), x
     except HTTPException:
         raise
     except Exception as exc:
-        logger.exception("Speech transcription failed")
-        raise HTTPException(status_code=422, detail=f"Transcription failed: {type(exc).__name__}: {exc}. Check that the audio is complete and FFmpeg can decode it.")
+        logger.exception("Speech transcription engine failed")
+        # HTTP 422 is reserved for invalid client input. Decoder/model exceptions
+        # are server faults (for example, incompatible faster-whisper / PyAV builds).
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                f"Speech engine error ({type(exc).__name__}): {exc}. "
+                "The audio reached the speech service, but its decoder/transcription "
+                "engine failed. Check the speech dependency versions and server log."
+            ),
+        )
     finally:
         if temp_dir is not None:
             temp_dir.cleanup()

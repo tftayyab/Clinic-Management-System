@@ -1,6 +1,7 @@
 fastapi==0.115.12
 uvicorn[standard]==0.34.2
 faster-whisper==1.1.1
+av>=18.1.1,<19
 ctranslate2>=4.6.0,<5
 python-multipart==0.0.20
 numpy>=1.24

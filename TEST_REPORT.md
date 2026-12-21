@@ -1,65 +1,34 @@
-# CarePilot AI — Hotfix Test Report
+# CarePilot AI — CUDA runtime hotfix test report
 
-**Run date:** 21 December 2026
+## Root cause in the supplied Colab log
 
-## Changes specifically addressing the reported Colab errors
+CTranslate2 detected the Tesla T4 (`get_cuda_device_count() == 1`) and the launcher selected CUDA, but the speech worker could not load `libcublas.so.12`. Device enumeration checks the NVIDIA driver; it does not prove that CUDA 12 cuBLAS and cuDNN 9 user-space libraries are installed and visible to the dynamic linker.
 
-- The Colab launcher now uses Vite production preview on port **4173**; port
-  **5173** is no longer used for the app entry point. It first terminates stale
-  listeners on 5000, 8001, 5173 and 4173.
-- The launcher selects the directory containing the launcher itself before
-  falling back to old `/content` extractions, avoiding accidental execution of
-  a stale project copy.
-- Express and FastAPI now receive separate, explicitly populated environment
-  dictionaries. `SPEECH_INTERNAL_TOKEN` is passed directly to both services.
-  MongoDB/JWT/speech secrets are stripped from the frontend preview environment.
-- Both backend health endpoints report only a boolean indicating whether the
-  private token is configured; the token itself is never returned.
-- Startup performs a direct FastAPI token check and an authenticated
-  Express-to-FastAPI speech-status request using a doctor JWT. The launcher
-  refuses to display the frontend if either check fails.
-- Frontend speech requests now use the same `/api` proxy as all other API
-  traffic, avoiding a separate `/speech` rewrite path.
+The faster-whisper upstream installation guidance explicitly requires cuBLAS for CUDA 12 and cuDNN 9 for CUDA 12, and documents installing `nvidia-cublas-cu12` plus `nvidia-cudnn-cu12==9.*` and setting `LD_LIBRARY_PATH` before launching Python: https://github.com/SYSTRAN/faster-whisper#gpu .
 
-## Passed in this environment
+## Changes in this package
 
-| Check | Result | What it confirms |
-|---|---|---|
-| Python compile: `COLAB_SETUP.py`, `speech/app/main.py` | Passed | Launcher and speech service syntax. |
-| Node parse: `server/src/index.js`, `server/src/consultation.js` | Passed | Express and consultation JavaScript syntax. |
-| Node unit tests: `server/test/consultation.test.js` | Passed if command output reports 5/5 | Clinical suggestion/measurement unit tests. |
-| Frontend request-path audit | Passed | All speech requests use `/api/speech/...`; no old `/speech/api/...` references remain. |
-| Launcher configuration audit | Passed | Preview port 4173, stale port cleanup, direct-token health checks, and authenticated proxy self-test are present. |
-| Speech health/auth unit probe with a stub Whisper module | Passed | The speech health response reports token configuration without exposing the token, and the internal auth dependency accepts the configured value. |
-| ZIP integrity | Passed | The delivered archive can be listed and extracted without CRC errors. |
+- Adds conditional NVIDIA CUDA runtime wheel installation only when a CUDA-capable GPU is detected and the libraries do not already load.
+- Locates NVIDIA wheel library directories and passes them through `LD_LIBRARY_PATH` to the FastAPI child process before Python starts.
+- Verifies `ctypes.CDLL('libcublas.so.12')` and `ctypes.CDLL('libcudnn.so.9')` before selecting CUDA.
+- Selects CUDA only when both CTranslate2 sees a GPU and the CUDA libraries load. Otherwise it selects CPU INT8.
+- Adds a defensive FastAPI-level fallback to CPU INT8 if the speech service is launched outside the supplied Colab launcher without the required libraries.
+- Reports the actual selected runtime in the FastAPI health response and launcher summary.
+- Retains the existing PyAV <19 fix, authenticated speech proxy, five-second clip workflow, real microphone waveform, synthetic audio upload probe, and Vite production preview on port 4173.
+- Preserves the specified GitHub repository URL and local demo mode by default.
 
-## Not verified — requires the user's live Colab session
+## Checks performed in this environment
 
-- The updated project has not been run inside the user's Colab runtime. A real
-  launch must still install dependencies, connect to Atlas, load faster-whisper
-  and SpeechBrain weights, and start the three services.
-- The browser microphone permission, MediaRecorder audio capture, actual audio
-  uploads through Colab's HTTPS proxy, and real transcription require the
-  target browser/microphone and a live Colab session.
-- ECAPA-TDNN voice enrollment is only available when the SpeechBrain model
-  weights successfully load. If not, the app reports voice matching as
-  unavailable rather than inventing speaker identities; transcription itself
-  should still operate once the speech token and Whisper service checks pass.
-- MongoDB Atlas, Ollama, the AI note generation workflow, and the complete
-  doctor review/save flow still require the user's credentials and live runtime.
+- `COLAB_SETUP.py` Python syntax compilation: passed.
+- FastAPI `speech/app/main.py` Python syntax compilation: passed.
+- Embedded notebook cell syntax compilation: passed.
+- Notebook JSON parsing and equality between embedded setup cell and `COLAB_SETUP.py`: passed.
+- Embedded GitHub source patcher Python syntax compilation: passed.
+- CUDA library path-probe code syntax and execution: passed (the build environment has no NVIDIA wheel packages, so it correctly returns no CUDA package paths).
+- Node `--check` on Express and clinical analysis modules: passed.
+- Clinical action/measurement unit tests: 5 passed, 0 failed.
+- ZIP integrity and required project files: passed (22 files).
 
-## Expected launch behaviour
+## Not verified here
 
-The current notebook should print a frontend URL whose hostname begins with
-`4173-...prod.r.colab.dev`. The user should open that link, not an older
-`5173-...` tab. A current production preview must not request `/@vite/client`
-or attempt a Vite HMR WebSocket. The launcher will stop before showing the UI
-if either backend reports that `SPEECH_INTERNAL_TOKEN` is absent or if the
-authenticated speech-status proxy request fails.
-
-## Clinical safety
-
-This remains a clinical documentation prototype, not a certified medical device
-or a clinically validated biometric identity system. Doctor review and approval
-are required for transcripts, speaker attribution, measurements, suggestions,
-and generated notes.
+This environment has no access to the user's live Colab T4 runtime, so it cannot verify installation of the large NVIDIA wheels, real cuBLAS/cuDNN dynamic loading on that T4, the full faster-whisper GPU synthetic audio probe, or browser microphone capture. The updated Colab notebook performs those checks in the user's runtime and will use CPU INT8 if the CUDA libraries still cannot load.
