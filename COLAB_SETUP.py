@@ -1,7 +1,6 @@
 # CarePilot AI — Google Colab launcher (run as one cell or %run this file)
 # MongoDB Atlas is optional. No credentials are written into the frontend bundle.
 import os, sys, subprocess, time, pathlib, shutil, zipfile, secrets, re
-from getpass import getpass
 from IPython.display import display, HTML
 from google.colab import output, files
 
@@ -12,23 +11,37 @@ def run(cmd, **kwargs):
     print("+", cmd if isinstance(cmd, str) else " ".join(map(str, cmd)))
     return subprocess.run(cmd, check=True, **kwargs)
 
-print("\nSTEP 1/2 — Choose the GitHub project to run")
-repo = os.getenv("CAREPILOT_REPO", "").strip() or input("Paste the GitHub repository URL: ").strip()
-if not repo:
-    raise ValueError("GitHub repository URL is required.")
-if not repo.startswith(("https://github.com/", "git@github.com:")):
-    raise ValueError("Please provide a valid GitHub repository URL.")
+# Project/database are configured here once; no interactive prompts.
+# The GitHub URL is the repository you supplied. Keep it as a plain URL (not Markdown).
+GITHUB_REPO = "https://github.com/tftayyab/Clinic-Management-System.git"
+# Paste your Atlas URI between the quotes. Empty string selects local demo mode.
+# The URI was masked in the chat transcript, so it cannot safely be recovered here.
+MONGODB_URI = ""
 
-print("\nSTEP 2/2 — Choose the MongoDB database")
-mongo = os.getenv("MONGODB_URI", "").strip() or getpass("Paste MongoDB Atlas URI (leave blank for local demo mode): ").strip()
+print("\nSTEP 1/2 — GitHub project")
+repo = (os.getenv("CAREPILOT_REPO") or GITHUB_REPO).strip()
+# Be tolerant if a Markdown-formatted link is pasted into the constant/environment.
+md = re.fullmatch(r"\[([^\]]+)\]\((https?://[^)]+)\)", repo)
+if md:
+    repo = md.group(2)
+repo = repo.strip().strip("<>")
+if not repo.startswith(("https://github.com/", "git@github.com:")):
+    raise ValueError(f"Invalid GitHub repository URL: {repo!r}")
+print("Repository:", repo)
+
+print("\nSTEP 2/2 — MongoDB")
+mongo = (os.getenv("MONGODB_URI") or MONGODB_URI).strip()
 if mongo and not mongo.startswith(("mongodb://", "mongodb+srv://")):
     raise ValueError("MongoDB URI must begin with mongodb:// or mongodb+srv://")
+print("Database:", "MongoDB Atlas" if mongo else "local demo mode")
 
 # Pull the selected GitHub repository fresh on every run.
 target = pathlib.Path(os.getenv("CAREPILOT_ROOT", str(CONTENT / "carepilot-source")))
 if target.exists():
     shutil.rmtree(target)
-run(["git", "clone", "--depth", "1", repo, str(target)])
+clone = subprocess.run(["git", "clone", "--depth", "1", repo, str(target)], text=True, capture_output=True)
+if clone.returncode != 0:
+    raise RuntimeError("Git clone failed. Check that the repository URL is correct and that Colab can access it.\n" + (clone.stderr or clone.stdout)[-4000:])
 ROOT = target
 
 ROOT = pathlib.Path(ROOT).resolve()
@@ -36,32 +49,6 @@ SERVER, CLIENT, SPEECH = ROOT / "server", ROOT / "client", ROOT / "speech"
 for required in [SERVER / "package.json", CLIENT / "package.json", SPEECH / "requirements.txt"]:
     if not required.exists(): raise FileNotFoundError(f"Required project file is missing: {required}")
 print("Project:", ROOT)
-
-# Colab uses a dynamic proxy hostname. Permit it in Vite's development server.
-# This is intentionally limited to the Colab/dev launcher, not a production config.
-vite_config = CLIENT / "vite.config.js"
-if not vite_config.exists():
-    vite_config = CLIENT / "vite.config.ts"
-if not vite_config.exists():
-    raise FileNotFoundError("Vite config not found in client/ (expected vite.config.js or vite.config.ts)")
-vite_text = vite_config.read_text()
-if "allowedHosts" not in vite_text:
-    # Add the option to the existing server object without replacing its proxy settings.
-    match = re.search(r"server\s*:\s*\{", vite_text)
-    if match:
-        pos = match.end()
-        vite_text = vite_text[:pos] + "\n    // Colab proxy uses a generated hostname.\n    allowedHosts: true," + vite_text[pos:]
-    else:
-        # If the config has no server block, add a minimal one to defineConfig.
-        match = re.search(r"defineConfig\s*\(\s*\{", vite_text)
-        if not match:
-            raise RuntimeError("Could not safely patch Vite config; add server.allowedHosts = true manually.")
-        pos = match.end()
-        vite_text = vite_text[:pos] + "\n  server: { host: '0.0.0.0', allowedHosts: true }," + vite_text[pos:]
-    vite_config.write_text(vite_text)
-    print("Patched Vite allowedHosts for the Colab proxy:", vite_config)
-else:
-    print("Vite allowedHosts already configured.")
 
 # System packages, FFmpeg and Node.js.
 run(["bash", "-lc", "apt-get update -qq && apt-get install -y -qq ffmpeg curl ca-certificates gnupg zstd"])
@@ -133,13 +120,43 @@ else:
 ollama_model = os.getenv("OLLAMA_MODEL","qwen2.5:3b")
 run([ollama_bin,"pull",ollama_model])
 
+# Allow Colab's generated proxy hostname in Vite (temporary development server only).
+vite_config = CLIENT / "vite.config.js"
+if vite_config.exists():
+    vite_text = vite_config.read_text()
+    if "allowedHosts" not in vite_text:
+        vite_text = re.sub(r"server\s*:\s*\{", "server: { allowedHosts: true,", vite_text, count=1)
+    if "hmr:false" not in vite_text and "hmr: false" not in vite_text:
+        vite_text = re.sub(r"server\s*:\s*\{", "server: { hmr: false,", vite_text, count=1)
+    vite_config.write_text(vite_text)
+
+# Patch frontend auth handling for Colab reloads and stable JWTs.
+main_js = CLIENT / "src" / "main.jsx"
+if main_js.exists():
+    js = main_js.read_text()
+    old_api = "const api=axios.create({baseURL:'/api'});"
+    new_api = "const api=axios.create({baseURL:'/api'});api.interceptors.request.use(config=>{const saved=localStorage.getItem('token');config.headers=config.headers||{};if(saved)config.headers.Authorization=`Bearer ${saved}`;else delete config.headers.Authorization;return config;});"
+    if old_api in js and "api.interceptors.request.use" not in js:
+        js = js.replace(old_api, new_api, 1)
+    old_auth = "api.defaults.headers.common.Authorization=token?`Bearer ${token}`:'';async function load(){if(!token)return;try{const r=await api.get('/bootstrap');setData(r.data)}catch(e){logout()}}useEffect(()=>{load()},[token]);async function signIn(e){e.preventDefault();try{const r=await api.post('/auth/login',login);localStorage.token=r.data.token;localStorage.user=JSON.stringify(r.data.user);setToken(r.data.token);setUser(r.data.user)}catch{alert('Login failed. Check the demo credentials.')}}function logout(){localStorage.clear();setToken('');setUser(null)}"
+    new_auth = "async function load(){if(!token)return;try{const r=await api.get('/bootstrap');setData(r.data)}catch(e){if(e.response?.status===401){logout()}else{console.error('Bootstrap request failed:',e.response?.status||e.message);}}}useEffect(()=>{load()},[token]);async function signIn(e){e.preventDefault();try{const r=await api.post('/auth/login',login);localStorage.setItem('token',r.data.token);localStorage.setItem('user',JSON.stringify(r.data.user));api.defaults.headers.common.Authorization=`Bearer ${r.data.token}`;setToken(r.data.token);setUser(r.data.user)}catch(e){alert(e.response?.data?.error||'Login failed. Check the demo credentials.')}}function logout(){localStorage.removeItem('token');localStorage.removeItem('user');delete api.defaults.headers.common.Authorization;setToken('');setUser(null)}"
+    if old_auth in js:
+        js = js.replace(old_auth, new_auth, 1)
+    if "key={n}" not in js:
+        js = js.replace("{nav.map(([n,I])=><button", "{nav.map(([n,I])=><button key={n}", 1)
+    main_js.write_text(js)
+
 # Server dependencies and private environment configuration.
 run(["npm","install"],cwd=SERVER)
 run(["npm","install"],cwd=CLIENT)
+secret_file = CONTENT / "carepilot-jwt-secret"
+if not secret_file.exists():
+    secret_file.write_text(secrets.token_urlsafe(48))
+stable_jwt_secret = os.getenv("JWT_SECRET") or secret_file.read_text().strip()
 env = os.environ.copy()
 env.update({
     "PORT":"5000",
-    "JWT_SECRET":os.getenv("JWT_SECRET") or secrets.token_urlsafe(32),
+    "JWT_SECRET":stable_jwt_secret,
     "OLLAMA_URL":"http://127.0.0.1:11434",
     "OLLAMA_MODEL":ollama_model,
     "SPEECH_SERVICE_URL":"http://127.0.0.1:8001",
@@ -156,6 +173,11 @@ env_lines = [f"{k}={v}" for k,v in env.items() if k in {"PORT","JWT_SECRET","OLL
 gitignore = ROOT / ".gitignore"
 with gitignore.open("a") as f: f.write("\n.env\nserver/.env\n**/__pycache__/\n*.log\n")
 
+# Remove stale processes from earlier notebook executions to prevent port/secret mismatches.
+for port in (5000, 8001, 5173):
+    subprocess.run(["bash", "-lc", f"fuser -k {port}/tcp 2>/dev/null || true"], check=False)
+time.sleep(2)
+
 logs = {}
 def launch(name, command, cwd, logfile):
     handle = open(logfile,"w")
@@ -165,7 +187,7 @@ def launch(name, command, cwd, logfile):
 
 launch("api",["npm","start"],SERVER,"/content/carepilot-api.log")
 launch("speech",[sys.executable,"-m","uvicorn","app.main:app","--host","0.0.0.0","--port","8001"],SPEECH,"/content/carepilot-speech.log")
-launch("frontend",["npm","run","dev","--","--host","0.0.0.0","--port","5173"],CLIENT,"/content/carepilot-web.log")
+launch("frontend",["npm","run","dev","--","--host","0.0.0.0","--port","5173","--strictPort"],CLIENT,"/content/carepilot-web.log")
 
 def wait_http(url, label, timeout=240):
     import urllib.request

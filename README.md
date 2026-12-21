@@ -176,3 +176,9 @@ Browser microphone access requires HTTPS or localhost. The Colab proxy provides 
 The current near-live approach reprocesses the entire accumulated audio approximately every eight seconds. Long recordings can be slow and resource-intensive. It is a prototype trade-off, not a production streaming architecture.
 
 **Privacy and clinical safety:** This is a prototype. Do not use real patient data without appropriate consent, authentication hardening, access controls, encryption, retention/deletion policies, audit logging, security review and clinical validation. The demo JWT secret and demo credentials are not production-ready. A clinician must review all transcription and AI-generated notes; the software must not autonomously diagnose or prescribe.
+
+## Colab reliability fixes (December 2026)
+
+The Colab launcher now keeps a stable JWT signing secret in `/content/carepilot-jwt-secret` across notebook reruns, stops stale listeners on ports 5000/8001/5173 before starting services, and patches the frontend Axios client to read the current token from localStorage on every request. A transient bootstrap/network failure no longer clears the user's session; only an actual HTTP 401 invalidates the session. The Colab Vite configuration allows proxy hosts and disables HMR WebSockets because Colab's HTTPS proxy may reject Vite's direct WebSocket handshake. Refresh the page after frontend code changes.
+
+**Credential warning:** Never commit MongoDB credentials to GitHub or paste them into public notebooks. If a database password has been exposed in chat, rotate it in MongoDB Atlas and use the replacement only in the private Colab cell / environment.
