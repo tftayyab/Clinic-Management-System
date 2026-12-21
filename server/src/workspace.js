@@ -37,6 +37,9 @@ export function buildPatientPortalView(rows, patientId) {
     followups: ownRows
       .filter(row => row.type === 'followup')
       .map(row => ({ id: row.data.id, due: row.data.due, status: row.data.status, channel: row.data.channel })),
+    documents: ownRows
+      .filter(row => row.type === 'documentReview')
+      .map(row => ({ id: row.data.id, documentType: row.data.documentType, sourceName: row.data.sourceName, summary: row.data.summary, status: row.data.status, createdAt: row.data.createdAt })),
   };
 }
 

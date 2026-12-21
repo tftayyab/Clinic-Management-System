@@ -5,6 +5,7 @@ import {
   LayoutDashboard, Users, CalendarDays, Brain, Activity, Bell, FlaskConical,
   Menu, LogOut, Plus, Search, Mic, CheckCircle, TrendingUp, HeartPulse,
   ChevronRight, ShieldCheck, AlertCircle, ClipboardList, X, Check, UserRound,
+  LoaderCircle, FileImage, UploadCloud, Sparkles, FileText,
 } from 'lucide-react';
 import './style.css';
 
@@ -181,7 +182,7 @@ function LiveAudioWaveform({ stream, active }) {
     <canvas ref={canvasRef} className="waveform-canvas" aria-label="Live microphone waveform" />
     <div className="waveform-footer">
       <span>{visualizerError || (active ? 'This line shows the actual incoming microphone signal.' : 'Start recording to see live audio input.')}</span>
-      <span>Text updates after each finalized 5-second clip</span>
+      <span>Text updates after each finalized 8-second clip</span>
     </div>
   </div>;
 }
@@ -194,6 +195,7 @@ function App() {
   const [tab, setTab] = useState('Dashboard');
   const [mobile, setMobile] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [aiTask, setAiTask] = useState('');
   const [ai, setAi] = useState('');
   const [aiError, setAiError] = useState('');
   const [transcript, setTranscript] = useState('');
@@ -221,7 +223,7 @@ function App() {
   const [voiceStatus, setVoiceStatus] = useState('Checking speaker-recognition service…');
   const [actions, setActions] = useState([]);
   const [symptoms, setSymptoms] = useState([]);
-  const [transcriptionLanguage, setTranscriptionLanguage] = useState('ur');
+  const [transcriptionLanguage, setTranscriptionLanguage] = useState('mixed');
   const [reviewReady, setReviewReady] = useState(false);
   const [clinicalReviewConfirmed, setClinicalReviewConfirmed] = useState(false);
   const [recordedConsultation, setRecordedConsultation] = useState(false);
@@ -412,18 +414,33 @@ function App() {
     const expectedGeneration = sessionGenerationRef.current;
     const expectedToken = localStorage.getItem('token') || '';
     const patientSnapshot = patient ? { ...patient } : null;
+    const taskLabels = {
+      history: 'Reviewing the patient chart and previous visits…',
+      recommend: 'Comparing the consultation with possible investigations…',
+      scribe: 'Drafting the structured clinical note…',
+      forecast: 'Analysing clinic activity and demand patterns…',
+    };
     setBusy(true);
+    setAiTask(taskLabels[task] || 'CarePilot AI is working…');
     setAi('');
     setAiError('');
     try {
-      const response = await api.post(`/ai/${task}`, { text, patient: patientSnapshot });
+      const response = await api.post(`/ai/${task}`, {
+        text: String(text || ''),
+        patient: patientSnapshot,
+        patientId: patientSnapshot?.id || '',
+      }, { timeout: 150000 });
       if (expectedGeneration !== sessionGenerationRef.current || localStorage.getItem('token') !== expectedToken) return;
       setAi(response.data.result || 'No response was returned.');
+      if (response.data.fallback) setAiError('The local rules/records summary was used because the language model was unavailable. The result is still a draft for clinician review.');
     } catch (error) {
       if (expectedGeneration !== sessionGenerationRef.current || localStorage.getItem('token') !== expectedToken) return;
-      setAiError(error.response?.data?.error || error.message || 'AI request failed.');
+      setAiError(error.response?.data?.error || error.response?.data?.detail || error.message || 'AI request failed.');
     } finally {
-      if (expectedGeneration === sessionGenerationRef.current) setBusy(false);
+      if (expectedGeneration === sessionGenerationRef.current) {
+        setBusy(false);
+        setAiTask('');
+      }
     }
   }
 
@@ -495,15 +512,37 @@ function App() {
         form.append('audio', blob, `carepilot-clip-${clipId}.${mimeExtension(mimeType)}`);
         form.append('final', 'true');
         form.append('language', transcriptionLanguage);
-        setSpeechStatus(`Transcribing audio clip ${clipId + 1} in ${transcriptionLanguage === 'ur' ? 'Urdu' : transcriptionLanguage === 'en' ? 'English' : 'auto-detect'} mode…`);
+        setSpeechStatus(`Transcribing audio clip ${clipId + 1} in ${transcriptionLanguage === 'ur' ? 'Urdu only' : transcriptionLanguage === 'en' ? 'English only' : 'mixed Urdu + English recognition'} mode…`);
         const result = await speechRequest('/api/speech/api/transcribe', { method: 'POST', body: form });
         if (expectedGeneration !== sessionGenerationRef.current || localStorage.getItem('token') !== expectedToken) return { ok: false, cancelled: true };
-        const clipSegments = (Array.isArray(result.segments) ? result.segments : []).map((segment, index) => ({
+        let clipSegments = (Array.isArray(result.segments) ? result.segments : []).map((segment, index) => ({
           ...segment,
           id: `clip-${clipId}-${segment.id || index}`,
           start: Number(offsetSeconds) + Number(segment.start || 0),
           end: Number(offsetSeconds) + Number(segment.end || 0),
         }));
+        // Whisper may return Urdu script for Urdu clauses. Convert only those clauses
+        // to Roman Urdu; preserve English words and keep the source recognition for review.
+        if (transcriptionLanguage === 'mixed' && clipSegments.some(item => /[\u0600-\u06ff]/u.test(item.text || ''))) {
+          try {
+            setSpeechStatus(`Converting Urdu clauses to Roman Urdu for clip ${clipId + 1}…`);
+            const sourceSegments = clipSegments.map(item => ({ id: item.id, text: item.text || '' }));
+            const romanized = await api.post('/ai/romanize', { segments: sourceSegments }, { timeout: 90000 });
+            if (romanized.data?.converted && Array.isArray(romanized.data.segments)) {
+              const convertedById = new Map(romanized.data.segments.map(item => [String(item.id), String(item.text || '')]));
+              clipSegments = clipSegments.map(item => {
+                const convertedText = convertedById.get(String(item.id));
+                return convertedText && convertedText !== item.text
+                  ? { ...item, originalText: item.text, text: convertedText, transliteration: 'Roman Urdu' }
+                  : item;
+              });
+            } else if (romanized.data?.note) {
+              setSpeechError(romanized.data.note);
+            }
+          } catch (conversionError) {
+            setSpeechError(`Urdu was transcribed but Roman Urdu conversion failed: ${conversionError.response?.data?.error || conversionError.message}. Original Urdu text is preserved below for editing.`);
+          }
+        }
         const combined = [...latestSegmentsRef.current, ...clipSegments]
           .sort((a, b) => Number(a.start || 0) - Number(b.start || 0));
         latestSegmentsRef.current = combined;
@@ -526,12 +565,13 @@ function App() {
           await refreshConsultationAnalysis(combined, false, expectedGeneration, expectedToken);
           // Run the language-model enhancement less frequently, and only when
           // the diarizer has identified patient speech. This avoids sending
-          // every five-second clip to Ollama and keeps the capture queue moving.
+          // every eight-second clip to Ollama and keeps the capture queue moving.
           const hasPatientSpeech = combined.some(segment => segment.speaker === 'Patient / other');
           if (hasPatientSpeech && (clipId + 1) % 3 === 0 && !aiAnalysisInFlightRef.current) {
             aiAnalysisInFlightRef.current = true;
+            setAiTask('AI is reviewing the latest symptoms and possible clinical actions…');
             refreshConsultationAnalysis(combined, true, expectedGeneration, expectedToken)
-              .finally(() => { aiAnalysisInFlightRef.current = false; });
+              .finally(() => { aiAnalysisInFlightRef.current = false; setAiTask(''); });
           }
         }
         return { ok: true, result };
@@ -636,7 +676,7 @@ function App() {
         setSpeechStatus('Finalizing an audio clip for near-live transcription…');
         recorder.stop();
       }
-    }, 5000);
+    }, 8000);
   }
 
   async function retryFailedAudio() {
@@ -755,6 +795,7 @@ function App() {
     }
 
     setConsultationStatus('Preparing clinical review and draft notes…');
+    setAiTask('Finalizing the transcript and drafting the consultation note…');
     setBusy(true);
     setAi('');
     setAiError('');
@@ -774,7 +815,7 @@ function App() {
       setAiError(error.response?.data?.error || error.message || 'Could not generate the clinical note.');
       setConsultationStatus('Recording stopped. Review the transcript and retry note generation.');
     } finally {
-      if (expectedGeneration === sessionGenerationRef.current) setBusy(false);
+      if (expectedGeneration === sessionGenerationRef.current) { setBusy(false); setAiTask(''); }
     }
   }
 
@@ -919,7 +960,7 @@ function App() {
     if (currentRecorder) {
       setSpeechStatus('Stopping microphone and finalizing the last audio clip…');
       // MediaRecorder dispatches its final `stop` event asynchronously. If the
-      // 5-second timer has already stopped this clip, let that pending event
+      // 8-second timer has already stopped this clip, let that pending event
       // finish it rather than starting a new recorder on a stopped stream.
       if (currentRecorder.state !== 'inactive') currentRecorder.stop();
       return;
@@ -1229,6 +1270,7 @@ function App() {
               <div className="voice-enrollment">
                 <div className="voice-head"><div className="voice-icon"><UserRound size={19} /></div><div className="grow"><b>Doctor voice enrollment</b><small>Record about 10 seconds of your natural speaking voice to enable voice-based speaker matching.</small></div><span className={`pill ${voiceEnrolled && voiceAvailable ? 'green' : 'blue'}`}>{voiceAvailable ? (voiceEnrolled ? 'Enrolled' : 'Ready to enroll') : (voiceStatus.startsWith('Checking') ? 'Checking' : 'Unavailable')}</span></div>
                 <div className="voice-status"><span className="status-dot" />{voiceStatus}</div>
+                {enrolling && <AIWorkingIndicator title="Enrolling the doctor's voice…" detail="Extracting voice characteristics and storing a private speaker embedding. The raw sample is discarded after processing." />}
                 <label className="consent-line"><input type="checkbox" checked={voiceConsent} onChange={event => setVoiceConsent(event.target.checked)} disabled={enrolling || recording || startingRecording} /> I consent to creating and storing a private voice embedding for speaker matching.</label>
                 <div className="actions left-actions"><button className="secondary" disabled={enrolling || recording || startingRecording || finalizing || !voiceConsent || !voiceAvailable} onClick={enrollDoctorVoice}><Mic size={16} />{enrolling ? 'Recording / enrolling…' : voiceEnrolled ? 'Re-enroll my voice (10 sec)' : 'Enroll my voice (10 sec)'}</button><span className="small-note">The raw enrollment recording is discarded after processing. The embedding stays on this runtime's private disk.</span></div>
               </div>
@@ -1242,18 +1284,20 @@ function App() {
 
               <label>Transcription language</label>
               <select value={transcriptionLanguage} onChange={event => setTranscriptionLanguage(event.target.value)} disabled={recording || startingRecording || finalizing || enrolling}>
-                <option value="ur">Urdu / Urdu-English conversation (recommended)</option>
-                <option value="auto">Auto-detect language</option>
-                <option value="en">English</option>
+                <option value="mixed">Mixed Urdu + English (recommended)</option>
+                <option value="auto">Auto-detect a single language</option>
+                <option value="ur">Urdu only</option>
+                <option value="en">English only</option>
               </select>
-              <small className="small-note language-help">For a consultation spoken mainly in Urdu or mixed Urdu and English, keep Urdu selected. Choose Auto-detect for other languages. Whisper still may mishear accents, names, and medical terms, so review the transcript.</small>
+              <small className="small-note language-help">Mixed mode uses multilingual recognition for each finalized audio clip. Standard Whisper may still miss some language switches inside one clip. Urdu-script portions are converted to Roman Urdu while English stays English; original recognition remains available for comparison. Names, medicines and numbers must be checked.</small>
 
               <div className="privacy-notice"><ShieldCheck size={17} /><div><b>Patient consent and audio privacy</b><small>Obtain the patient's consent before recording. Audio is sent to this application's speech service for transcription; raw audio files are held temporarily for processing and then discarded. Do not record without consent.</small></div></div>
               <label className="consent-line patient-consent"><input type="checkbox" checked={patientConsent} onChange={event => setPatientConsent(event.target.checked)} disabled={recording || startingRecording} /> I confirm that the selected patient has consented to this consultation recording.</label>
 
               <div className="scribe-controls">
-                <div className="record-state"><span className={recording ? 'record-dot active' : 'record-dot'} /><div><b>{recording ? 'Recording active' : startingRecording ? 'Waiting for microphone permission…' : finalizing ? 'Finalizing consultation…' : speechStatus}</b><small>{recording ? speechStatus : `Near-live transcription · ${transcriptionLanguage === 'ur' ? 'Urdu / Urdu-English' : transcriptionLanguage === 'en' ? 'English' : 'language auto-detection'}`}</small></div></div>
+                <div className="record-state"><span className={recording ? 'record-dot active' : 'record-dot'} /><div><b>{recording ? 'Recording active' : startingRecording ? 'Waiting for microphone permission…' : finalizing ? 'Finalizing consultation…' : speechStatus}</b><small>{recording ? speechStatus : `Near-live transcription · ${transcriptionLanguage === 'mixed' ? 'mixed Urdu + English · best-effort · English/Roman Urdu transcript' : transcriptionLanguage === 'ur' ? 'Urdu only' : transcriptionLanguage === 'en' ? 'English only' : 'automatic language detection'}`}</small></div></div>
                 <LiveAudioWaveform stream={microphoneStream} active={recording || startingRecording} />
+                {/^(Uploading audio|Transcribing audio|Converting Urdu|Finalizing consultation)/i.test(speechStatus) && <AIWorkingIndicator title={speechStatus} detail="CarePilot is processing the latest finalized microphone clip. The transcript will refresh when this clip completes." />}
                 <div className="actions">
                   <button className="secondary" disabled={recording || startingRecording || finalizing || enrolling || hasUnfinalizedAudio || !selected || !patientConsent} onClick={startMic}><Mic size={16} /> Start Recording</button>
                   <button className="secondary stop-button" disabled={!recording} onClick={stopMic}>Stop Recording</button>
@@ -1291,7 +1335,7 @@ function App() {
                 </button>
               </div>}
 
-              <div className="section-title-row"><h3>{recording ? 'Live consultation transcript' : 'Consultation transcript'}</h3><span className="small-note">Recognized text appears here after each 5-second audio clip is sent to Whisper. Edit the text before approving the note. For speaker labels, edit individual segments below; changing the full text clears the old segment attribution.</span></div>
+              <div className="section-title-row"><h3>{recording ? 'Live consultation transcript' : 'Consultation transcript'}</h3><span className="small-note">Recognized text appears here after each finalized 8-second audio clip is sent to Whisper and mixed-language clauses are normalized. Edit the text before approving the note. For speaker labels, edit individual segments below; changing the full text clears the old segment attribution.</span></div>
               <textarea rows="8" value={transcript} disabled={recording || finalizing || hasUnfinalizedAudio} onChange={event => { const value = event.target.value; setTranscript(value); latestTranscriptRef.current = value; transcriptEditedRef.current = true; setSegments([]); latestSegmentsRef.current = []; setActions([]); setSymptoms([]); setCompletionCandidates([]); handledCompletionRef.current.clear(); setMeasurements([]); latestAnalysisRef.current = null; setClinicalReviewConfirmed(false); setNoSymptomsReviewed(false); setNoMeasurementsReviewed(false); if (recordedConsultation) { pendingFinalResultRef.current = { text: value, segments: [], analysis: null }; setReviewReady(true); } setAi(''); setAiError(''); setAnalysisSource('The full transcript was edited. Previous speaker labels, measurements, and checklist suggestions were cleared because they no longer map reliably to the edited text.'); setConsultationStatus('Transcript edited. Re-review the updated transcript before generating the clinical note.'); }} placeholder="The recognized consultation transcript will appear here. You can also type or correct it manually." />
 
               {segments.length > 0 && <details className="segment-review">
@@ -1299,7 +1343,9 @@ function App() {
                 <p className="muted">Correct any voice-match estimate. Short or unclear segments may be marked Uncertain.</p>
                 {segments.map((segment, index) => <div className="segment-row" key={segment.id || `${segment.start}-${index}`}>
                   <div className="segment-meta"><span>{Number.isFinite(segment.start) ? `${Math.floor(segment.start / 60).toString().padStart(2, '0')}:${Math.floor(segment.start % 60).toString().padStart(2, '0')}` : '—'}</span><select value={segment.speaker || 'Uncertain'} disabled={recording || finalizing} onChange={event => updateSegment(index, { speaker: event.target.value, speaker_manually_corrected: true })}><option>Doctor</option><option>Patient / other</option><option>Uncertain</option></select><span className="small-note">{segment.speaker_confidence == null ? 'No confident voice match' : `Voice score ${segment.speaker_confidence}`}</span></div>
+                  {segment.originalText && <small className="source-quote">Original Whisper recognition (Urdu script): {segment.originalText}</small>}
                   <textarea rows="2" value={segment.text || ''} disabled={recording || finalizing || hasUnfinalizedAudio} onChange={event => updateSegment(index, { text: event.target.value })} onBlur={() => refreshConsultationAnalysis(latestSegmentsRef.current, false)} />
+                  {segment.transliteration && <small className="small-note">Urdu clause rendered in Roman Urdu. Verify names, medication spellings and numbers.</small>}
                 </div>)}
               </details>}
             </div>
@@ -1327,6 +1373,7 @@ function App() {
               </div>)}</div>
             </div>}
 
+            {aiTask && <AIWorkingIndicator title={aiTask} detail="CarePilot is preparing the consultation result. Keep this page open while the request completes." />}
             {(ai || aiError) && <div className="panel ai-result">
               <div className="panel-head"><div><h3>Clinical note draft</h3><p className="muted">Review and edit the note before approving it for the patient record.</p></div><span className="pill green">Not saved</span></div>
               {aiError && <div className="speech-error"><AlertCircle size={16} />{aiError}</div>}
@@ -1337,14 +1384,22 @@ function App() {
             </div>}
           </>}
 
-          {tab === 'Clinical Assistant' && <div className="panel">
-            <h2>Clinical assistant</h2><p className="muted">Patient context and advisory AI support.</p>
-            <label>Patient</label><select value={selected?.id || ''} onChange={event => selectPatient(data.patients.find(patient => patient.id === event.target.value) || null)}><option value="">Choose patient</option>{data.patients.map(patient => <option key={patient.id} value={patient.id}>{patient.name}</option>)}</select>
-            {selected && <div className="patient-card"><h3>{selected.name}</h3><p>Age {selected.age} · {selected.gender}</p><b>Allergies:</b> {selected.allergies}<p><b>History:</b> {selected.history}</p></div>}
-            <label>Current consultation details</label><textarea rows="5" value={transcript} onChange={event => setTranscript(event.target.value)} placeholder="Enter symptoms and consultation context..." />
-            <div className="actions"><button className="secondary" disabled={!selected} onClick={() => runAI('history', JSON.stringify(selected), selected)}>Summarize history</button><button className="primary" disabled={!transcript} onClick={() => runAI('recommend')}>Suggest possible tests</button></div>
-            {(ai || aiError) && <div className="ai-result"><h3>Advisory result</h3>{aiError && <p className="speech-error">{aiError}</p>}<pre>{ai}</pre><p className="safe">Not a diagnosis or order. Clinician must independently review.</p></div>}
-          </div>}
+          {tab === 'Clinical Assistant' && <>
+            <div className="panel">
+              <div className="panel-head"><div><h2>Clinical assistant</h2><p className="muted">Patient history, consultation analysis and advisory investigation suggestions.</p></div><span className="pill blue"><Sparkles size={12} /> AI support</span></div>
+              <label>Patient</label><select value={selected?.id || ''} onChange={event => selectPatient(data.patients.find(patient => patient.id === event.target.value) || null)}><option value="">Choose patient</option>{data.patients.map(patient => <option key={patient.id} value={patient.id}>{patient.name} · {patient.id}</option>)}</select>
+              {selected && <div className="patient-card"><h3>{selected.name}</h3><p>Age {selected.age} · {selected.gender} · {selected.id}</p><b>Allergies:</b> {selected.allergies || 'Not stated'}<p><b>Known history:</b> {selected.history || 'Not recorded'}</p><p><b>Current medicines:</b> {selected.currentMedications || 'Not recorded — verify with patient'}</p></div>}
+              <label>Current consultation details</label><textarea rows="5" value={transcript} onChange={event => setTranscript(event.target.value)} placeholder="Enter or dictate patient symptoms. English, Urdu and Roman Urdu phrases are supported…" />
+              <div className="actions">
+                <button className="secondary" disabled={!selected || busy} onClick={() => runAI('history', '', selected)}>{busy && aiTask.startsWith('Reviewing') ? <LoaderCircle className="spin" size={15} /> : <FileText size={15} />} Summarize patient history</button>
+                <button className="primary" disabled={!selected || !transcript.trim() || busy} onClick={() => runAI('recommend', transcript, selected)}>{busy && aiTask.startsWith('Comparing') ? <LoaderCircle className="spin" size={15} /> : <Sparkles size={15} />} Suggest possible tests</button>
+              </div>
+              {busy && <AIWorkingIndicator title={aiTask || 'CarePilot AI is working…'} detail="Reading the patient context and consultation text. This can take a little while." />}
+              {(ai || aiError) && <div className="ai-result"><h3>Advisory result</h3>{aiError && <p className="speech-error">{aiError}</p>}{ai && <pre>{ai}</pre>}<p className="safe">Not a diagnosis, prescription or order. The doctor must independently review every suggestion.</p></div>}
+            </div>
+            {selected && <div className="panel"><h3><FileImage size={17} /> Prescription, report and clinical image review</h3><p className="muted">Upload a clear photo or scan of a prescription, lab report, referral or clinical image. CarePilot extracts visible information for review; it never places orders or diagnoses from an image.</p><MedicalImageAssistant patient={selected} patients={data.patients} onSaved={load} /></div>}
+            <DocumentReviewInbox documents={data.documents || []} onRefresh={load} role={user?.role} />
+          </>}
 
           {tab === 'Lab & Reports' && <LabsWorkspace patients={data.patients} labs={data.labs} onRefresh={load} doctorCanRelease={user?.role === 'doctor'} />}
 
@@ -1377,7 +1432,7 @@ function Analytics({patients=[],onRefresh}) {
     {showPayment&&<form className="feature-card form-grid" onSubmit={recordPayment}><h3>Record consultation payment</h3><label>Patient<select required value={payment.patientId} onChange={e=>setPayment({...payment,patientId:e.target.value})}><option value="">Select patient</option>{patients.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label><label>Amount (Rs)<input required min="1" type="number" value={payment.amount} onChange={e=>setPayment({...payment,amount:e.target.value})}/></label><label>Date<input required type="date" value={payment.date} onChange={e=>setPayment({...payment,date:e.target.value})}/></label><label>Payment method<select value={payment.method} onChange={e=>setPayment({...payment,method:e.target.value})}><option>Cash</option><option>Card</option><option>Bank transfer</option><option>Mobile wallet</option></select></label><label className="wide-field">Notes<input value={payment.notes} onChange={e=>setPayment({...payment,notes:e.target.value})}/></label><div className="actions wide-field"><button className="primary">Save payment</button></div></form>}
     <div className="stats"><Stat icon={TrendingUp} label="Total revenue" value={`Rs ${(totals?.revenue||0).toLocaleString()}`} sub="Recorded transactions"/><Stat icon={Users} label="Paid visits" value={totals?.visits||0} sub="Recorded transactions"/><Stat icon={Activity} label="Average fee" value={`Rs ${(totals?.average||0).toLocaleString()}`} sub="Per recorded visit"/></div>
     <div className="feature-card"><h3>Month-to-month revenue</h3><div className="month-compare"><div><small>This month</small><b>Rs ${(totals?.currentMonth?.revenue||0).toLocaleString()}</b></div><div><small>Last month</small><b>Rs ${(totals?.previousMonth?.revenue||0).toLocaleString()}</b></div><span className="pill blue">{totals?.changePercent==null?'No baseline':`${totals.changePercent>=0?'+':''}${totals.changePercent}%`}</span></div><div className="revenue-bars">{(totals?.months||[]).map(item=><div className="revenue-bar-col" key={item.month}><div className="revenue-bar-value">{Math.round(item.revenue).toLocaleString()}</div><div className="revenue-bar-track"><div className="revenue-bar-fill" style={{height:`${Math.max(3,(item.revenue/max)*100)}%`}}/></div><small>{item.month}</small></div>)}</div></div>
-    <form className="feature-card" onSubmit={askRevenue}><h3>Ask your clinic revenue assistant</h3><label>Your question<input value={question} onChange={e=>setQuestion(e.target.value)} placeholder="e.g. Compare this month with last month"/></label><button className="primary" disabled={loading||!question.trim()}>{loading?'Analyzing records…':'Ask revenue question'}</button>{answer&&<p className="feature-answer">{answer}</p>}</form>
+    <form className="feature-card" onSubmit={askRevenue}><h3>Ask your clinic revenue assistant</h3><label>Your question<input value={question} onChange={e=>setQuestion(e.target.value)} placeholder="e.g. Compare this month with last month"/></label><button className="primary" disabled={loading||!question.trim()}>{loading?<><LoaderCircle className="spin" size={15}/> Analysing records…</>:'Ask revenue question'}</button>{loading&&<AIWorkingIndicator title="Analysing clinic revenue…" detail="Comparing recorded payments for the selected periods."/>}{answer&&<p className="feature-answer">{answer}</p>}</form>
     {error&&<div className="speech-error">{error}</div>}<p className="safe">AI answers use recorded transaction totals only. Check the underlying transactions before making financial decisions.</p>
   </div>;
 }
@@ -1402,7 +1457,7 @@ function AppointmentsWorkspace({patients,appointments,onRefresh}) {
   async function updateStatus(item,status){try{await api.put(`/records/appointment/${encodeURIComponent(item.id)}`,{status});await onRefresh();}catch(err){setError(err.response?.data?.error||err.message);}}
   return <div className="panel"><div className="panel-head"><div><h2>Appointment scheduling</h2><p className="muted">Book and manage appointments for this doctor's clinic.</p></div><button className="primary" onClick={()=>setOpen(!open)}><Plus size={16}/>New appointment</button></div>
     {open&&<form className="feature-card form-grid" onSubmit={submit}><h3>Book appointment</h3><label>Patient<select required value={form.patientId} onChange={e=>setForm({...form,patientId:e.target.value})}><option value="">Select patient</option>{patients.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label><label>Date<input required type="date" value={form.date} onChange={e=>setForm({...form,date:e.target.value})}/></label><label>Time<input required type="time" value={form.time} onChange={e=>setForm({...form,time:e.target.value})}/></label><label>Reason for visit<input required value={form.reason} onChange={e=>setForm({...form,reason:e.target.value})}/></label>{error&&<div className="speech-error wide-field">{error}</div>}<div className="actions wide-field"><button className="primary">Save appointment</button></div></form>}
-    <div className="feature-card"><h3>AI appointment demand planning</h3><p className="muted">Uses this clinic's recent appointment history and, when coordinates are entered, a public weather forecast.</p><div className="form-grid"><label>Clinic latitude<input value={location.lat} onChange={e=>setLocation({...location,lat:e.target.value})} placeholder="e.g. 24.86"/></label><label>Clinic longitude<input value={location.lon} onChange={e=>setLocation({...location,lon:e.target.value})} placeholder="e.g. 67.00"/></label></div><button className="secondary" onClick={getForecast} disabled={loadingForecast}>{loadingForecast?'Analyzing…':'Generate demand outlook'}</button>{forecastError&&<div className="speech-error">{forecastError}</div>}{forecast&&<div className="forecast-output"><b>Next-day planning estimate: {forecast.baselineNextDay} appointments</b><small>Based on {forecast.sampleAppointments} recorded appointments · {forecast.weekday}</small><p>{forecast.weatherSignal}</p>{forecast.weather&&<small>Forecast minimum temperatures: {forecast.weather.min?.join(', ')}°C · Rain probabilities: {forecast.weather.rainProbability?.join(', ')}%</small>}<small>{forecast.limitations}</small></div>}</div>
+    <div className="feature-card"><h3>AI appointment demand planning</h3><p className="muted">Uses this clinic's recent appointment history and, when coordinates are entered, a public weather forecast.</p><div className="form-grid"><label>Clinic latitude<input value={location.lat} onChange={e=>setLocation({...location,lat:e.target.value})} placeholder="e.g. 24.86"/></label><label>Clinic longitude<input value={location.lon} onChange={e=>setLocation({...location,lon:e.target.value})} placeholder="e.g. 67.00"/></label></div><button className="secondary" onClick={getForecast} disabled={loadingForecast}>{loadingForecast?<><LoaderCircle className="spin" size={15}/> Analysing…</>:'Generate demand outlook'}</button>{loadingForecast&&<AIWorkingIndicator title="Calculating clinic demand outlook…" detail="Checking appointment patterns and the optional weather forecast." />}{forecastError&&<div className="speech-error">{forecastError}</div>}{forecast&&<div className="forecast-output"><b>Next-day planning estimate: {forecast.baselineNextDay} appointments</b><small>Based on {forecast.sampleAppointments} recorded appointments · {forecast.weekday}</small><p>{forecast.weatherSignal}</p>{forecast.weather&&<small>Forecast minimum temperatures: {forecast.weather.min?.join(', ')}°C · Rain probabilities: {forecast.weather.rainProbability?.join(', ')}%</small>}<small>{forecast.limitations}</small></div>}</div>
     <h3>Scheduled appointments</h3>{appointments.map(item=><div className="appointment" key={item.id}><div className="time">{item.time}</div><div className="grow"><b>{item.patient}</b><small>{item.reason} · {item.date}</small></div><select className="status-select" value={item.status} onChange={e=>updateStatus(item,e.target.value)}><option>Upcoming</option><option>Confirmed</option><option>Completed</option><option>Cancelled</option><option>No-show</option></select></div>)}
   </div>;
 }
@@ -1433,6 +1488,89 @@ function FollowupsWorkspace({patients,followups,onRefresh}) {
 
 function TeamWorkspace({assistants,onRefresh}){const [form,setForm]=useState({name:'',email:'',password:''}),[open,setOpen]=useState(false),[error,setError]=useState('');async function submit(e){e.preventDefault();setError('');try{await api.post('/team/assistants',form);setForm({name:'',email:'',password:''});setOpen(false);await onRefresh();}catch(err){setError(err.response?.data?.error||err.message);}}return <div className="panel"><div className="panel-head"><div><h2>Doctor's assistants</h2><p className="muted">Each assistant account is linked to this doctor's clinic and data.</p></div><button className="primary" onClick={()=>setOpen(!open)}><Plus size={16}/>Add assistant</button></div>{open&&<form className="feature-card form-grid" onSubmit={submit}><label>Name<input required value={form.name} onChange={e=>setForm({...form,name:e.target.value})}/></label><label>Email<input required type="email" value={form.email} onChange={e=>setForm({...form,email:e.target.value})}/></label><label>Temporary password<input required minLength="8" type="password" value={form.password} onChange={e=>setForm({...form,password:e.target.value})}/></label>{error&&<div className="speech-error wide-field">{error}</div>}<button className="primary">Create assistant account</button></form>}{assistants.map(a=><div className="appointment" key={a.email}><UserRound/><div className="grow"><b>{a.name}</b><small>{a.email} · Dedicated clinic: {a.doctorId}</small></div><span className="pill green">Assistant</span></div>)}{assistants.length===0&&<p className="muted">No assistant accounts yet.</p>}</div>}
 
-function PatientPortal({user,onLogout}){const [data,setData]=useState(null),[error,setError]=useState('');useEffect(()=>{api.get('/patient/portal').then(r=>setData(r.data)).catch(e=>setError(e.response?.data?.error||e.message));},[]);return <div className="patient-portal"><header className="portal-header"><div className="brand"><HeartPulse/> CarePilot <span>AI</span></div><div><b>{user.name}</b><small>Patient portal</small></div><button className="secondary" onClick={onLogout}>Sign out</button></header><main className="portal-main"><h1>Your health portal</h1><p className="muted">View your clinic appointments, approved notes and released reports.</p>{error&&<div className="speech-error">{error}</div>}{!data&& !error&&<p>Loading your private records…</p>}{data&&<><div className="feature-card"><h2>{data.patient.name}</h2><p>Patient ID: {data.patient.id} · Allergies: {data.patient.allergies||'Not stated'}</p></div><div className="portal-grid"><section className="feature-card"><h3>Appointments</h3>{data.appointments.map(a=><p key={a.id}>{a.date} · {a.time} — {a.reason} ({a.status})</p>)}{!data.appointments.length&&<small>No appointments listed.</small>}</section><section className="feature-card"><h3>Laboratory reports</h3>{data.reports.map(r=><div key={r.id}><b>{r.test}</b><p>{r.result}</p></div>)}{!data.reports.length&&<small>No released reports yet.</small>}</section><section className="feature-card"><h3>Doctor-approved notes</h3>{data.notes.map(n=><div key={n.id}><b>{n.patient}</b><p className="portal-note">{n.content}</p></div>)}{!data.notes.length&&<small>No approved notes shared yet.</small>}</section><section className="feature-card"><h3>Follow-ups</h3>{data.followups.map(f=><p key={f.id}>{f.due} · {f.status}</p>)}{!data.followups.length&&<small>No follow-ups currently listed.</small>}</section></div></>}</main></div>}
+function PatientPortal({user,onLogout}) {
+  const [data,setData]=useState(null),[error,setError]=useState('');
+  const refresh=()=>api.get('/patient/portal').then(r=>setData(r.data)).catch(e=>setError(e.response?.data?.error||e.message));
+  useEffect(()=>{refresh();},[]);
+  return <div className="patient-portal"><header className="portal-header"><div className="brand"><HeartPulse/> CarePilot <span>AI</span></div><div><b>{user.name}</b><small>Patient portal</small></div><button className="secondary" onClick={onLogout}>Sign out</button></header><main className="portal-main"><h1>Your health portal</h1><p className="muted">View your clinic appointments, approved notes and released reports. You can also submit prescription or report images for your clinic to review.</p>{error&&<div className="speech-error">{error}</div>}{!data&& !error&&<AIWorkingIndicator title="Loading your secure patient records…" detail="Fetching only the records connected to your portal account." />}{data&&<><div className="feature-card"><h2>{data.patient.name}</h2><p>Patient ID: {data.patient.id} · Allergies: {data.patient.allergies||'Not stated'}</p></div><div className="portal-grid"><section className="feature-card"><h3>Appointments</h3>{data.appointments.map(a=><p key={a.id}>{a.date} · {a.time} — {a.reason} ({a.status})</p>)}{!data.appointments.length&&<small>No appointments listed.</small>}</section><section className="feature-card"><h3>Laboratory reports</h3>{data.reports.map(r=><div key={r.id}><b>{r.test}</b><p>{r.result}</p></div>)}{!data.reports.length&&<small>No released reports yet.</small>}</section><section className="feature-card"><h3>Doctor-approved notes</h3>{data.notes.map(n=><div key={n.id}><b>{n.patient}</b><p className="portal-note">{n.content}</p></div>)}{!data.notes.length&&<small>No approved notes shared yet.</small>}</section><section className="feature-card"><h3>Follow-ups</h3>{data.followups.map(f=><p key={f.id}>{f.due} · {f.status}</p>)}{!data.followups.length&&<small>No follow-ups currently listed.</small>}</section></div><section className="feature-card portal-upload"><h3>Submit a prescription or report image</h3><p className="muted">The image is analysed for visible text and then submitted to your doctor for review. This is not an emergency service.</p><MedicalImageAssistant patient={data.patient} patients={[]} portal onSaved={refresh} /></section><section className="feature-card"><h3>Uploaded document submissions</h3>{(data.documents||[]).map(doc=><div className="document-row" key={doc.id}><div><b>{doc.documentType} · {doc.sourceName}</b><p>{doc.summary}</p><small>{new Date(doc.createdAt).toLocaleString()} · {doc.status}</small></div><span className="pill amber">{doc.status}</span></div>)}{!(data.documents||[]).length&&<small>No documents submitted yet.</small>}</section></>}</main></div>;
+}
+
+
+
+function AIWorkingIndicator({ title = 'CarePilot AI is working…', detail = 'Analysing the supplied information.' }) {
+  return <div className="ai-working" role="status" aria-live="polite"><div className="ai-working-icon"><LoaderCircle className="spin" size={20} /></div><div className="grow"><b>{title}</b><small>{detail}</small><div className="ai-progress"><span /></div></div></div>;
+}
+
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('The selected image could not be read.'));
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      const comma = dataUrl.indexOf(',');
+      if (comma < 0) return reject(new Error('The selected image is not valid.'));
+      resolve(dataUrl.slice(comma + 1));
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function MedicalImageAssistant({ patient, patients = [], portal = false, onSaved }) {
+  const [file,setFile]=useState(null),[busy,setBusy]=useState(false),[stage,setStage]=useState(''),[error,setError]=useState(''),[analysis,setAnalysis]=useState(null),[saved,setSaved]=useState(null);
+  const [patientId,setPatientId]=useState(patient?.id || '');
+  useEffect(()=>{setPatientId(patient?.id || '');},[patient?.id]);
+  async function analyseImage(){
+    if(!file || (!portal && !patientId))return;
+    if(file.size > 6 * 1024 * 1024){setError('This image is larger than 6 MB. Please resize it or choose a clearer compressed image.');return;}
+    if(!['image/jpeg','image/png','image/webp'].includes(file.type)){setError('Please choose a JPG, PNG or WEBP image.');return;}
+    setBusy(true);setError('');setAnalysis(null);setSaved(null);
+    try{
+      setStage('Reading the image and preparing a secure upload…');
+      const imageBase64=await fileToBase64(file);
+      setStage('Sending the image to CarePilot Vision…');
+      const result=await api.post('/ai/image',{patientId:portal?undefined:patientId,imageBase64,mimeType:file.type},{timeout:180000});
+      setStage('Structuring readable medicines, report values and uncertain handwriting…');
+      setAnalysis(result.data.analysis);
+      setStage('Image analysis complete. Verify every field against the original.');
+    }catch(e){setError(e.response?.data?.error || e.response?.data?.detail || e.message || 'Image analysis failed.');setStage('Image analysis failed.');}
+    finally{setBusy(false);}
+  }
+  async function saveForReview(){
+    if(!analysis)return;
+    setBusy(true);setError('');setStage('Saving extracted fields to the patient document inbox…');
+    try{
+      const result=await api.post('/documents',{patientId:portal?undefined:patientId,sourceName:file?.name||'Patient image upload',analysis});
+      setSaved(result.data);setStage('Submitted successfully. The image bytes were discarded; extracted fields are awaiting review.');setFile(null);onSaved?.();
+    }catch(e){setError(e.response?.data?.error||e.message||'Could not save the document for review.');setStage('Submission failed.');}
+    finally{setBusy(false);}
+  }
+  return <div className="image-assistant">
+    {!portal && <label>Attach to patient<select value={patientId} onChange={e=>setPatientId(e.target.value)} disabled={busy}><option value="">Choose patient</option>{patients.map(p=><option key={p.id} value={p.id}>{p.name} · {p.id}</option>)}</select></label>}
+    <label className="image-drop"><UploadCloud size={22}/><b>Choose prescription, lab report, referral or clinical image</b><small>JPG, PNG or WEBP · maximum 6 MB · clear, well-lit photo recommended</small><input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={e=>{const next=e.target.files?.[0]||null;setAnalysis(null);setSaved(null);setError('');if(next && next.size > 6 * 1024 * 1024){setFile(null);setError('This image is larger than 6 MB. Please choose a smaller image.');return;}setFile(next);}} /></label>
+    {file&&<div className="selected-file"><FileImage size={16}/><span>{file.name} · {(file.size/1024/1024).toFixed(2)} MB</span><button className="iconbtn" type="button" onClick={()=>setFile(null)} disabled={busy}><X size={15}/></button></div>}
+    <div className="actions"><button className="primary" type="button" onClick={analyseImage} disabled={!file||busy||(!portal&&!patientId)}>{busy?<LoaderCircle className="spin" size={15}/>:<Sparkles size={15}/>} Analyse image with AI</button>{analysis&&<button className="secondary" type="button" onClick={saveForReview} disabled={busy||Boolean(saved)}><CheckCircle size={15}/> {portal?'Submit to my doctor':'Save to patient chart'}</button>}</div>
+    {busy&&<AIWorkingIndicator title={stage || 'CarePilot Vision is analysing the image…'} detail="Reading printed text and handwriting. Unclear fields will be flagged instead of guessed."/>}
+    {stage&&!busy&&<p className="small-note">{stage}</p>}
+    {error&&<div className="speech-error"><AlertCircle size={15}/>{error}</div>}
+    {saved&&<div className="safe">Submitted: {saved.documentType} · {saved.status}. The original image is not retained by this application; extracted text remains for doctor review.</div>}
+    {analysis&&<div className="vision-result"><div className="section-title-row"><div><h4>{analysis.documentType || 'Medical document'} detected</h4><p className="muted">{analysis.summary || 'Review the extracted content below.'}</p></div><span className="pill amber">Review required</span></div>
+      {analysis.extractedText&&<><b>Recognised text</b><pre>{analysis.extractedText}</pre></>}
+      {Array.isArray(analysis.medications)&&analysis.medications.length>0&&<><b>Prescription details detected</b><div className="table-wrap"><table><thead><tr><th>Medicine</th><th>Strength</th><th>Dose / route</th><th>Frequency / duration</th><th>Confidence</th></tr></thead><tbody>{analysis.medications.map((m,i)=><tr key={i}><td>{m.name||'Unclear'}</td><td>{m.strength||'Not legible'}</td><td>{[m.dose,m.route].filter(Boolean).join(' / ')||'Not legible'}</td><td>{[m.frequency,m.duration].filter(Boolean).join(' / ')||'Not legible'}</td><td>{m.confidence??'—'}</td></tr>)}</tbody></table></div></>}
+      {Array.isArray(analysis.labValues)&&analysis.labValues.length>0&&<><b>Lab values detected</b><div className="table-wrap"><table><thead><tr><th>Test</th><th>Value</th><th>Unit</th><th>Reference range</th><th>Flag</th></tr></thead><tbody>{analysis.labValues.map((m,i)=><tr key={i}><td>{m.test}</td><td>{m.value}</td><td>{m.unit}</td><td>{m.referenceRange}</td><td>{m.flag}</td></tr>)}</tbody></table></div></>}
+      {Array.isArray(analysis.uncertainFields)&&analysis.uncertainFields.length>0&&<div className="uncertain-box"><b>Needs manual verification</b>{analysis.uncertainFields.map((item,i)=><p key={i}>{typeof item==='string'?item:JSON.stringify(item)}</p>)}</div>}
+      <p className="safe">{analysis.safetyNote || 'AI extraction can misread handwriting, names, strengths and doses. Compare every detail with the original image. This is not a prescription or diagnosis.'}</p>
+    </div>}
+  </div>;
+}
+
+function DocumentReviewInbox({ documents = [], onRefresh, role }) {
+  const pending=documents.filter(doc=>doc.status==='Needs doctor review'||doc.status==='Patient submitted');
+  const [busyId,setBusyId]=useState(''),[error,setError]=useState('');
+  async function approve(id){setBusyId(id);setError('');try{await api.put(`/documents/${id}/review`,{reviewNote:'Extracted fields checked against the original source document.'});onRefresh?.();}catch(e){setError(e.response?.data?.error||e.message);}finally{setBusyId('');}}
+  if(!pending.length)return <div className="panel"><h3>Document review inbox</h3><p className="muted">No uploaded medical images are waiting for doctor review.</p></div>;
+  return <div className="panel"><h3>Document review inbox</h3><p className="muted">Documents submitted by assistants or patients. Review the original document with the patient before accepting extracted information.</p>{error&&<div className="speech-error">{error}</div>}{pending.map(doc=><div className="document-row" key={doc.id}><div className="grow"><b>{doc.documentType} · {doc.patient}</b><p>{doc.summary}</p><small>{doc.sourceName} · {doc.status}</small>{doc.uncertainFields?.length>0&&<small className="review-reason">{doc.uncertainFields.length} field(s) need verification.</small>}</div>{role==='doctor'&&<button className="secondary" onClick={()=>approve(doc.id)} disabled={busyId===doc.id}>{busyId===doc.id?<LoaderCircle className="spin" size={14}/>:<CheckCircle size={14}/>} Mark reviewed</button>}</div>)}</div>;
+}
+
+
 
 createRoot(document.getElementById('root')).render(<App />);

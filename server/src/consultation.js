@@ -17,15 +17,15 @@ const normalizeSpeaker = value => {
 const ACTION_RULES = [
   {
     key: 'measure-temperature', symptom: 'Fever', action: 'Measure body temperature', possibleInvestigations: ['Consider CBC or another fever work-up only when supported by the history and examination.'],
-    pattern: /\b(fever|febrile|feeling hot|high temperature|temperature is high|bukhar|bukhaar|bukhar hai)\b|بخار/iu,
+    pattern: /\b(fever|febrile|feeling hot|high temperature|temperature is high|bukhar|bukhaar|bukhar hai|tabiyat garam hai)\b|بخار/iu,
   },
   {
     key: 'assess-respiratory-status', symptom: 'Breathing difficulty', action: 'Assess respiratory status', possibleInvestigations: ['Consider oxygen saturation and targeted respiratory investigations if clinically indicated.'],
-    pattern: /\b(difficulty breathing|shortness of breath|breathless|trouble breathing|cannot breathe|can't breathe|saans(?:\s+lenay|\s+lene)?\s+(?:mein\s+)?mushkil|saans phoolna)\b|سانس\s*(?:لینے\s*میں\s*)?(?:دشواری|مشکل)|سانس\s*پھول/iu,
+    pattern: /\b(difficulty breathing|shortness of breath|breathless|trouble breathing|cannot breathe|can't breathe|saans(?:\s+lenay|\s+lene)?\s+(?:mein\s+)?mushkil|saans phoolna|saans nahi aa rahi)\b|سانس\s*(?:لینے\s*میں\s*)?(?:دشواری|مشکل)|سانس\s*پھول/iu,
   },
   {
     key: 'assess-headache', symptom: 'Headache', action: 'Assess headache severity and relevant clinical history', possibleInvestigations: ['Consider neurological examination; further investigations depend on red flags and clinical assessment.'],
-    pattern: /\b(headaches?|migraine|head hurts|sar dard|sir dard)\b|سر\s*درد/iu,
+    pattern: /\b(headaches?|migraine|head hurts|sar dard|sir dard|sar mein dard|sir mein dard)\b|سر\s*درد/iu,
   },
   {
     key: 'assess-chest-pain', symptom: 'Chest pain', action: 'Assess chest pain characteristics and relevant history', possibleInvestigations: ['Consider ECG and urgent assessment when indicated by the clinical presentation.'],
@@ -33,7 +33,7 @@ const ACTION_RULES = [
   },
   {
     key: 'assess-cough', symptom: 'Cough', action: 'Assess cough and associated respiratory symptoms', possibleInvestigations: ['Consider oxygen saturation or targeted respiratory tests if history and examination support them.'],
-    pattern: /\b(cough(?:ing)?|khansi|khaansi)\b|کھانسی/iu,
+    pattern: /\b(cough(?:ing)?|khansi|khaansi|khansi ho rahi)\b|کھانسی/iu,
   },
   {
     key: 'assess-dizziness', symptom: 'Dizziness', action: 'Assess dizziness, onset, and associated symptoms',
@@ -45,7 +45,7 @@ const ACTION_RULES = [
   },
   {
     key: 'assess-abdominal-pain', symptom: 'Abdominal / tummy pain', action: 'Assess abdominal pain location and characteristics', possibleInvestigations: ['Consider urinalysis or targeted blood tests only when supported by examination and history.'],
-    pattern: /\b(abdominal pain|stomach aches?|stomach pain|tummy aches?|tummy pain|tummy hurts|belly pain|pait mein dard|pet mein dard|pait dard|pet dard|pait mein takleef|pet mein takleef|pait dukh(?:ta|ti)?|pet dukh(?:ta|ti)?)\b|پیٹ\s*میں\s*(?:درد|تکلیف)|پیٹ\s*درد/iu,
+    pattern: /\b(abdominal pain|stomach aches?|stomach pain|tummy aches?|tummy pain|tummy hurts|belly pain|pait mein dard|pet mein dard|pait dard|pet dard|pait mein takleef|pet mein takleef|pait dukh(?:ta|ti)?|pet dukh(?:ta|ti)?|pait mein dard ho raha|pet mein dard ho raha)\b|پیٹ\s*میں\s*(?:درد|تکلیف)|پیٹ\s*درد/iu,
   },
   {
     key: 'assess-diarrhea', symptom: 'Diarrhoea', action: 'Assess stool frequency, hydration, and associated symptoms', possibleInvestigations: ['Consider electrolyte or stool assessment depending on duration, severity and clinical findings.'],
