@@ -153,7 +153,7 @@ function App() {
     const requestToken = localStorage.getItem('token') || '';
     if (!requestToken) return;
     try {
-      const result = await speechRequest('/speech/api/voice/status');
+      const result = await speechRequest('/api/speech/api/voice/status');
       if (localStorage.getItem('token') !== requestToken) return;
       setVoiceAvailable(Boolean(result.available));
       setVoiceEnrolled(Boolean(result.enrolled));
@@ -293,7 +293,7 @@ function App() {
         const mimeType = blob.type || 'audio/webm';
         form.append('audio', blob, `carepilot-clip-${clipId}.${mimeExtension(mimeType)}`);
         form.append('final', 'true');
-        const result = await speechRequest('/speech/api/transcribe', { method: 'POST', body: form });
+        const result = await speechRequest('/api/speech/api/transcribe', { method: 'POST', body: form });
         if (expectedGeneration !== sessionGenerationRef.current || localStorage.getItem('token') !== expectedToken) return { ok: false, cancelled: true };
         const clipSegments = (Array.isArray(result.segments) ? result.segments : []).map((segment, index) => ({
           ...segment,
@@ -697,7 +697,7 @@ function App() {
       const form = new FormData();
       form.append('audio', blob, `doctor-voice.${mimeExtension(blob.type)}`);
       if (localStorage.getItem('token') !== enrollmentToken) return;
-      const result = await speechRequest('/speech/api/voice/enroll', { method: 'POST', body: form });
+      const result = await speechRequest('/api/speech/api/voice/enroll', { method: 'POST', body: form });
       if (localStorage.getItem('token') !== enrollmentToken || enrollmentGeneration !== sessionGenerationRef.current) return;
       setVoiceAvailable(true);
       setVoiceEnrolled(true);

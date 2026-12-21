@@ -67,7 +67,7 @@ async function addRecord(type,data,doctorId){
  local.records.push({type,data,doctorId,createdAt:new Date().toISOString()});await saveLocal();return data;
 }
 function auth(req,res,next){try{const raw=req.headers['x-carepilot-token'] || req.headers.authorization || '';const token=String(raw).replace(/^Bearer\s+/i,'').trim();if(!token) throw new Error('Missing session token');req.user=jwt.verify(token,SECRET);next();}catch(err){return res.status(401).json({error:'Session expired or invalid. Please sign in again.'});}}
-app.get('/api/health',(_,res)=>res.json({ok:true,db:mongoReady?'atlas':'local-file',speechUrl:process.env.SPEECH_SERVICE_URL||'http://127.0.0.1:8001'}));
+app.get('/api/health',(_,res)=>res.json({ok:true,db:mongoReady?'atlas':'local-file',speechUrl:process.env.SPEECH_SERVICE_URL||'http://127.0.0.1:8001',speech_proxy_configured:Boolean(process.env.SPEECH_INTERNAL_TOKEN)}));
 app.post('/api/auth/login',async(req,res)=>{
  const email=String(req.body.email||'').toLowerCase();
  const u=mongoReady?await User.findOne({email}):local.users.find(x=>x.email===email);

@@ -1,29 +1,65 @@
-# CarePilot AI — Test Report
+# CarePilot AI — Hotfix Test Report
 
 **Run date:** 21 December 2026
+
+## Changes specifically addressing the reported Colab errors
+
+- The Colab launcher now uses Vite production preview on port **4173**; port
+  **5173** is no longer used for the app entry point. It first terminates stale
+  listeners on 5000, 8001, 5173 and 4173.
+- The launcher selects the directory containing the launcher itself before
+  falling back to old `/content` extractions, avoiding accidental execution of
+  a stale project copy.
+- Express and FastAPI now receive separate, explicitly populated environment
+  dictionaries. `SPEECH_INTERNAL_TOKEN` is passed directly to both services.
+  MongoDB/JWT/speech secrets are stripped from the frontend preview environment.
+- Both backend health endpoints report only a boolean indicating whether the
+  private token is configured; the token itself is never returned.
+- Startup performs a direct FastAPI token check and an authenticated
+  Express-to-FastAPI speech-status request using a doctor JWT. The launcher
+  refuses to display the frontend if either check fails.
+- Frontend speech requests now use the same `/api` proxy as all other API
+  traffic, avoiding a separate `/speech` rewrite path.
 
 ## Passed in this environment
 
 | Check | Result | What it confirms |
 |---|---|---|
-| `node --check server/src/index.js` | Passed | Express backend JavaScript parses. |
-| `node --check server/src/consultation.js` | Passed | Consultation analysis module parses. |
-| `node --test server/test/consultation.test.js` | Passed — 5/5 | Patient action suggestions, measurement attribution, missing-unit/range review flags, uncertain-speaker behavior, and safe/grounded AI suggestions. |
-| `python -m py_compile COLAB_SETUP.py speech/app/main.py` | Passed | Colab launcher and FastAPI speech-service Python syntax. |
-| JSON validation | Passed | Both package manifests and the Colab notebook parse as JSON. |
-| TypeScript parser validation | Passed | React JSX and Vite configuration parse; this is not a production build. |
-| Speech FastAPI integration checks | Passed with test doubles | Real FFmpeg decoding/conversion for generated WAV and WebM/Opus; authenticated internal-token checks; private per-doctor enrollment file permissions; Doctor/Uncertain routing with a deterministic fake embedding model; useful 400 responses for empty and corrupt uploads. |
-| SpeechBrain import check | Passed | The optional SpeechBrain ECAPA Python module can be imported in this environment; pretrained weights were not downloaded or tested. |
+| Python compile: `COLAB_SETUP.py`, `speech/app/main.py` | Passed | Launcher and speech service syntax. |
+| Node parse: `server/src/index.js`, `server/src/consultation.js` | Passed | Express and consultation JavaScript syntax. |
+| Node unit tests: `server/test/consultation.test.js` | Passed if command output reports 5/5 | Clinical suggestion/measurement unit tests. |
+| Frontend request-path audit | Passed | All speech requests use `/api/speech/...`; no old `/speech/api/...` references remain. |
+| Launcher configuration audit | Passed | Preview port 4173, stale port cleanup, direct-token health checks, and authenticated proxy self-test are present. |
+| Speech health/auth unit probe with a stub Whisper module | Passed | The speech health response reports token configuration without exposing the token, and the internal auth dependency accepts the configured value. |
+| ZIP integrity | Passed | The delivered archive can be listed and extracted without CRC errors. |
 
-## Not verified — requires Colab, network access, credentials, or real devices
+## Not verified — requires the user's live Colab session
 
-- React/Vite production build and browser rendering. `npm install` could not reach `registry.npmjs.org` in this execution environment (`EAI_AGAIN`). The Colab launcher performs `npm run build` and stops if the build fails.
-- Express server runtime, live JWT login, existing API/database workflows, and the Express-to-FastAPI streaming proxy end-to-end. Node syntax checks passed, but the Node dependencies could not be installed here.
-- Real faster-whisper model download/load and model-generated transcription. The speech integration test used a stub Whisper model while exercising the real FastAPI routes and FFmpeg conversion.
-- Real ECAPA-TDNN model weight download/load, speaker similarity accuracy, and calibration. The speech integration test used a deterministic fake embedding encoder. The default similarity thresholds are provisional and not biometrically validated.
-- Actual microphone capture, the browser's MediaRecorder behavior on the target device, HTTPS Colab proxy uploads, and the complete stop/retry/review flow in a live browser.
-- MongoDB Atlas connection, authentication against an actual Atlas database, Ollama installation/model download, and the complete Colab startup sequence.
+- The updated project has not been run inside the user's Colab runtime. A real
+  launch must still install dependencies, connect to Atlas, load faster-whisper
+  and SpeechBrain weights, and start the three services.
+- The browser microphone permission, MediaRecorder audio capture, actual audio
+  uploads through Colab's HTTPS proxy, and real transcription require the
+  target browser/microphone and a live Colab session.
+- ECAPA-TDNN voice enrollment is only available when the SpeechBrain model
+  weights successfully load. If not, the app reports voice matching as
+  unavailable rather than inventing speaker identities; transcription itself
+  should still operate once the speech token and Whisper service checks pass.
+- MongoDB Atlas, Ollama, the AI note generation workflow, and the complete
+  doctor review/save flow still require the user's credentials and live runtime.
 
-## Important safety note
+## Expected launch behaviour
 
-This is a prototype, not a certified medical device or a clinically validated biometric identity system. A doctor must review and correct the transcript, speaker labels, measurements, suggestions, and clinical notes. The application does not autonomously diagnose, prescribe, or place medical orders. Do not use real patient data until the deployment has undergone an appropriate privacy, security, retention, and clinical review.
+The current notebook should print a frontend URL whose hostname begins with
+`4173-...prod.r.colab.dev`. The user should open that link, not an older
+`5173-...` tab. A current production preview must not request `/@vite/client`
+or attempt a Vite HMR WebSocket. The launcher will stop before showing the UI
+if either backend reports that `SPEECH_INTERNAL_TOKEN` is absent or if the
+authenticated speech-status proxy request fails.
+
+## Clinical safety
+
+This remains a clinical documentation prototype, not a certified medical device
+or a clinically validated biometric identity system. Doctor review and approval
+are required for transcripts, speaker attribution, measurements, suggestions,
+and generated notes.

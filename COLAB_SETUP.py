@@ -59,7 +59,12 @@ def is_project(folder):
 candidates = []
 if os.getenv('CAREPILOT_ROOT'):
     candidates.append(pathlib.Path(os.environ['CAREPILOT_ROOT']))
-candidates.extend([CONTENT / 'carepilot-upgraded', CONTENT / 'carepilot-upload', CONTENT / 'carepilot-ai-upgraded'])
+# When this file is run directly, prefer the project that contains this exact
+# launcher over any older extraction left in /content from a previous run.
+script_root = pathlib.Path(__file__).resolve().parent
+if is_project(script_root):
+    candidates.append(script_root)
+candidates.extend([CONTENT / 'carepilot-upload', CONTENT / 'carepilot-ai-upgraded', CONTENT / 'carepilot-upgraded'])
 ROOT = next((path.resolve() for path in candidates if is_project(path)), None)
 
 if ROOT is None:
@@ -263,10 +268,31 @@ except OSError:
 with (ROOT / '.gitignore').open('a') as ignore:
     ignore.write('\n.env\nserver/.env\n**/__pycache__/\n*.log\n')
 
-# Stop stale listeners before starting any application services.
-for port in (5000, 8001, 5173):
+# Use a different port from Vite's development server. If an old notebook or
+# browser tab is still connected to :5173, the current app will use :4173 and
+# cannot accidentally serve the dev client. Kill stale listeners from both.
+FRONTEND_PORT = 4173
+for port in (5000, 8001, 5173, FRONTEND_PORT):
     subprocess.run(['bash', '-lc', f'fuser -k {port}/tcp 2>/dev/null || true'], check=False)
 time.sleep(2)
+
+# Pass the private token explicitly to each backend process. Do not pass the
+# MongoDB/JWT/speech secrets to the static frontend preview process.
+api_env = os.environ.copy()
+api_env.update(service_env)
+speech_env = os.environ.copy()
+speech_env.update({
+    'SPEECH_INTERNAL_TOKEN': speech_internal_token,
+    'WHISPER_MODEL': whisper_model,
+    'WHISPER_DEVICE': whisper_device,
+    'WHISPER_COMPUTE_TYPE': whisper_compute,
+    'VOICE_STORE_DIR': str(voice_store),
+    'VOICE_MODEL_DIR': str(CONTENT / 'carepilot-models' / 'ecapa'),
+    'PYTHONUNBUFFERED': '1',
+})
+frontend_env = os.environ.copy()
+for private_name in ('MONGODB_URI', 'JWT_SECRET', 'SPEECH_INTERNAL_TOKEN'):
+    frontend_env.pop(private_name, None)
 
 # Install project dependencies without a dev server. There is deliberately no
 # `vite dev` process in this launcher.
@@ -275,9 +301,9 @@ run(['npm', 'install', '--no-audit', '--no-fund'], cwd=CLIENT)
 
 processes = {}
 
-def launch(name, command, cwd, log_path):
+def launch(name, command, cwd, log_path, env=None):
     handle = open(log_path, 'w')
-    process = subprocess.Popen(command, cwd=cwd, env=service_env, stdout=handle, stderr=subprocess.STDOUT)
+    process = subprocess.Popen(command, cwd=cwd, env=env or os.environ.copy(), stdout=handle, stderr=subprocess.STDOUT)
     processes[name] = {'process': process, 'handle': handle, 'log': pathlib.Path(log_path)}
     return process
 
@@ -311,8 +337,8 @@ def wait_http(url, label, timeout=240, headers=None):
 
 
 # Start the API and speech services, then build and serve only the production bundle.
-launch('api', ['npm', 'start'], SERVER, CONTENT / 'carepilot-api.log')
-launch('speech', [sys.executable, '-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', '8001'], SPEECH, CONTENT / 'carepilot-speech.log')
+launch('api', ['npm', 'start'], SERVER, CONTENT / 'carepilot-api.log', env=api_env)
+launch('speech', [sys.executable, '-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', '8001'], SPEECH, CONTENT / 'carepilot-speech.log', env=speech_env)
 
 api_health_text = wait_http('http://127.0.0.1:5000/api/health', 'Express API', timeout=180)
 api_health = json.loads(api_health_text)
@@ -321,39 +347,68 @@ if api_health.get('db') != 'atlas':
 speech_health = json.loads(wait_http('http://127.0.0.1:8001/api/health', 'FastAPI speech service', timeout=600))
 if not speech_health.get('ok'):
     raise RuntimeError('The FastAPI service started, but the faster-whisper model failed to load: ' + str(speech_health.get('error') or 'No model details returned.'))
+if not speech_health.get('internal_auth_configured'):
+    raise RuntimeError('FastAPI did not receive SPEECH_INTERNAL_TOKEN. The launcher has stopped before opening the frontend. Check /content/carepilot-speech.log.')
+if not api_health.get('speech_proxy_configured'):
+    raise RuntimeError('Express did not receive SPEECH_INTERNAL_TOKEN. The launcher has stopped before opening the frontend. Check /content/carepilot-api.log.')
 
-# Trigger a real ECAPA model load and report whether voice matching is available.
+# Verify the internal token directly, then verify the actual browser-facing path
+# through Express using a short-lived demo doctor JWT. This catches the exact
+# token/proxy configuration failure before the user reaches the app.
 voice_status = None
 try:
-    request = urllib.request.Request(
+    direct_status_request = urllib.request.Request(
         'http://127.0.0.1:8001/api/voice/status',
         headers={'X-CarePilot-Internal-Token': speech_internal_token, 'X-CarePilot-Doctor-Id': 'doctor@carepilot.demo'},
     )
-    with urllib.request.urlopen(request, timeout=600) as response:
+    with urllib.request.urlopen(direct_status_request, timeout=600) as response:
         voice_status = json.loads(response.read().decode())
-    print('Doctor voice recognition available:', bool(voice_status.get('available')))
-    print('Doctor voice enrolled:', bool(voice_status.get('enrolled')))
-    print('Voice status:', voice_status.get('explanation', 'No details returned'))
 except Exception as error:
-    print('WARNING: Doctor voice recognition could not be loaded:', str(error))
-    print('Transcription can continue; segments will be labelled Uncertain until voice recognition is available.')
+    raise RuntimeError('FastAPI rejected the launcher internal-token health check. The frontend was not started. ' + str(error))
+
+login_request = urllib.request.Request(
+    'http://127.0.0.1:5000/api/auth/login',
+    data=json.dumps({'email': 'doctor@carepilot.demo', 'password': 'CarePilot123!'}).encode(),
+    headers={'Content-Type': 'application/json'},
+    method='POST',
+)
+with urllib.request.urlopen(login_request, timeout=20) as response:
+    login_result = json.loads(response.read().decode())
+api_speech_request = urllib.request.Request(
+    'http://127.0.0.1:5000/api/speech/api/voice/status',
+    headers={'X-CarePilot-Token': login_result['token']},
+)
+with urllib.request.urlopen(api_speech_request, timeout=600) as response:
+    proxy_voice_status = json.loads(response.read().decode())
+if 'available' not in proxy_voice_status or 'enrolled' not in proxy_voice_status:
+    raise RuntimeError('The authenticated Express-to-FastAPI speech proxy returned an unexpected response.')
+print('Speech internal token: verified in FastAPI and Express')
+print('Authenticated speech proxy: verified end-to-end')
+print('Doctor voice recognition available:', bool(voice_status.get('available')))
+print('Doctor voice enrolled:', bool(voice_status.get('enrolled')))
+print('Voice status:', voice_status.get('explanation', 'No details returned'))
 
 run(['npm', 'run', 'build'], cwd=CLIENT)
-launch('frontend', ['npm', 'run', 'preview', '--', '--host', '0.0.0.0', '--port', '5173', '--strictPort'], CLIENT, CONTENT / 'carepilot-web.log')
-wait_http('http://127.0.0.1:5173/', 'React production preview', timeout=120)
+launch('frontend', ['npm', 'run', 'preview', '--', '--host', '0.0.0.0', '--port', str(FRONTEND_PORT), '--strictPort'], CLIENT, CONTENT / 'carepilot-web.log', env=frontend_env)
+wait_http(f'http://127.0.0.1:{FRONTEND_PORT}/', 'React production preview', timeout=120)
 
-# Ensure the production preview returns a built asset app, not the Vite dev client.
-index_html = urllib.request.urlopen('http://127.0.0.1:5173/', timeout=10).read().decode(errors='replace')
+# Refuse to expose the page if a Vite development client is being served.
+index_html = urllib.request.urlopen(f'http://127.0.0.1:{FRONTEND_PORT}/', timeout=10).read().decode(errors='replace')
 if '/@vite/client' in index_html or 'vite-hot-update' in index_html:
     raise RuntimeError('The frontend appears to be serving a Vite development client, not the production build.')
+if 'type="module"' not in index_html or '/assets/' not in index_html:
+    raise RuntimeError('The frontend preview did not return the built React assets.')
 
 print('\nOpening the CarePilot production preview…')
-frontend_url = output.eval_js('google.colab.kernel.proxyPort(5173)')
+frontend_url = output.eval_js(f'google.colab.kernel.proxyPort({FRONTEND_PORT})')
 display(HTML(f'''<h2>CarePilot AI is running</h2>
 <p><b>Frontend:</b> <a href="{frontend_url}" target="_blank">Open CarePilot AI</a></p>
-<p><b>Frontend mode:</b> Production preview. Express and FastAPI remain bound to localhost; no development or speech-service port is exposed.</p>'''))
+<p><b>Frontend port:</b> {FRONTEND_PORT} (production preview only; do not open the old :5173 URL)</p>
+<p><b>Speech:</b> private token and authenticated transcription/enrollment proxy both passed startup checks.</p>
+<p><b>Mode:</b> Production preview. Express and FastAPI remain bound to localhost; no backend or speech-service port is exposed.</p>'''))
 print('Login: doctor@carepilot.demo / CarePilot123!')
 print('MongoDB Atlas: connected (connection string hidden)')
 print('Voice matching:', 'available' if voice_status and voice_status.get('available') else 'unavailable; speaker segments will be Uncertain')
 print('Raw consultation audio: temporary processing only; not saved as a project record.')
 print('Logs: /content/carepilot-api.log · /content/carepilot-speech.log · /content/carepilot-web.log · /content/carepilot-ollama.log')
+print('Important: open the new 4173 production-preview link above. A browser page that requests /@vite/client or connects to :5173 is an older Vite development tab.')

@@ -145,6 +145,7 @@ def health():
         "compute_type": COMPUTE_TYPE,
         "error": whisper_model_error,
         "voice_recognition_loaded": speaker_model is not None,
+        "internal_auth_configured": bool(INTERNAL_TOKEN),
     }
 
 

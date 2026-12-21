@@ -10,8 +10,8 @@ replacing the application.
 
 ### Recording and transcription fixes
 
-- The Colab launcher runs `npm run build` and then `vite preview`. It does not
-  expose `vite dev` or a Vite HMR WebSocket.
+- The Colab launcher runs `npm run build` and then `vite preview` on port 4173.
+  It does not expose `vite dev` or a Vite HMR WebSocket.
 - The frontend sends speech requests through Express at `/api/speech/*`. Express
   applies the existing JWT authentication guard and adds a private internal
   service token before forwarding the request to FastAPI. That token is not
@@ -98,9 +98,11 @@ replacing the application.
    dependencies, Ollama and the configured model. SpeechBrain is installed
    without dependency resolution so the preinstalled PyTorch/torchaudio/CUDA
    stack is not unnecessarily downgraded or replaced.
-6. The launcher starts Express, FastAPI, builds React and starts **Vite Preview**
-   on port 5173. It checks the API, Atlas mode, speech health, voice-recognition
-   availability and frontend preview. Open the **CarePilot AI** link it prints.
+6. The launcher starts Express and FastAPI, verifies that both received the
+   private speech token, tests the authenticated Express-to-FastAPI speech path,
+   builds React and starts **Vite Preview on port 4173**. It will stop instead
+   of displaying the app if speech-token routing is broken. Open the current
+   **CarePilot AI** link it prints.
 7. Sign in with the existing demo account: `doctor@carepilot.demo` /
    `CarePilot123!` (replace demo authentication before production use).
 8. Open **AI Scribe**, consent to voice embedding creation and select **Enroll my
@@ -116,7 +118,7 @@ Atlas URI using hidden input if `MONGODB_URI` is not already configured.
 
 ### Colab services and private files
 
-- Frontend production preview: port 5173.
+- Frontend production preview: port 4173. Port 5173 is reserved for intentional local Vite development and is not used by the Colab launcher.
 - Authenticated Express API: port 5000, bound to localhost only.
 - Private FastAPI speech service: port 8001, bound to localhost only; no public speech-service link is created.
 - Ollama: port 11434.
@@ -141,6 +143,19 @@ runtime; PyTorch and torchaudio are not reinstalled or downgraded.
 
 Override `WHISPER_MODEL`, `WHISPER_DEVICE`, `WHISPER_COMPUTE_TYPE` and
 `OLLAMA_MODEL` in the private Colab environment before running the launcher.
+
+
+### Recovering from an older Colab session
+
+If you previously ran a Vite development server, use **Runtime → Restart
+session** in Colab, then open the `CarePilot_Colab.ipynb` included in this updated
+ZIP and run its setup cell. Use only the new **4173 production preview** link. The
+launcher kills stale listeners on 5173/4173/5000/8001 and refuses to display the
+frontend unless both backend processes report that the shared private token is
+configured and the authenticated Express-to-FastAPI speech-status request
+succeeds. If setup stops, inspect `/content/carepilot-api.log` and
+`/content/carepilot-speech.log`; it will no longer present a broken voice UI as
+a successful launch.
 
 ## Running locally
 
@@ -203,16 +218,17 @@ record collection is empty.
 cd client
 npm install
 npm run build
-npm run preview -- --host 0.0.0.0 --port 5173
+npm run preview -- --host 0.0.0.0 --port 4173
 ```
 
-The production preview proxies `/api` to Express and `/speech` through Express'
-authenticated speech proxy. `npm run dev` remains available for intentional
-local development, but the Colab launcher never starts it.
+The production preview proxies `/api` to Express. Speech requests use
+`/api/speech/...` and pass through the same authenticated Express proxy.
+`npm run dev` remains available for intentional local development, but the
+Colab launcher never starts it.
 
 ## API additions
 
-- `GET /api/health` — Express and database mode.
+- `GET /api/health` — Express/database status plus a boolean speech-token configuration check (never returns the token).
 - `POST /api/consultation/analyze` — authenticated extraction of checklist
   suggestions, doctor-spoken measurements and possible completion candidates.
 - `GET /api/speech/api/voice/status` through the authenticated Express proxy.
@@ -227,7 +243,7 @@ local development, but the Colab launcher never starts it.
 |---|---|
 | `client/src/main.jsx` | Existing AI Scribe upgraded with doctor voice enrollment, consent, patient selection, near-live transcription, segment label correction, consultation finalization, action checklist, measurements, editable notes and explicit approval. Stale drafts are invalidated after clinical edits. Other app pages retained. |
 | `client/src/style.css` | Added responsive styles for enrollment and consultation-review controls; retained the existing theme. |
-| `client/vite.config.js` | Production-preview proxy to Express for both API and authenticated speech requests; HMR disabled in development configuration. |
+| `client/vite.config.js` | Shared `/api` proxy to Express; Vite development HMR disabled as a safeguard; Colab production preview configured for 4173. |
 | `server/src/index.js` | Added JWT-protected streaming proxy to the private speech service and a consultation analysis endpoint; forwards no browser JWT/cookies to FastAPI and binds the API to localhost. Existing patient/database/auth routes remain. |
 | `server/src/consultation.js` | Added grounded action suggestions, doctor-spoken measurement extraction, completion-candidate logic and safe Ollama suggestion merging. |
 | `server/test/consultation.test.js` | Added unit tests for suggestions, measurement attribution, review flags and safe AI suggestion merging. |
@@ -237,7 +253,7 @@ local development, but the Colab launcher never starts it.
 | `speech/requirements.txt` | Added SoundFile and a CTranslate2 4.6+ floor for Python 3.13 compatibility; does not pin or replace PyTorch. |
 | `speech/voice-requirements.txt` | Isolated optional SpeechBrain dependency for no-deps installation. |
 | `speech/README.md` | Documented endpoints, security, runtime persistence and speaker-matching limitations. |
-| `COLAB_SETUP.py` | Reworked hidden Atlas prompt, non-destructive SpeechBrain installation, FFmpeg/Node setup, secret handling, stale port cleanup, service health checks, frontend production build and preview; only the frontend gets a public Colab link. |
+| `COLAB_SETUP.py` | Reworked hidden Atlas prompt, explicit isolated backend environments, stale port cleanup, direct token and authenticated proxy self-checks, React production build and preview on 4173; only the frontend gets a public Colab link. |
 | `CarePilot_Colab.ipynb` | Updated notebook to upload the ZIP and run the new launcher. |
 | `README.md` | Updated exact Colab/local setup instructions, privacy notes, limitations, changed files and test status. |
 
@@ -255,6 +271,12 @@ local development, but the Colab launcher never starts it.
   Doctor/Uncertain label paths, plus empty/corrupt-audio errors.
 - `python -m py_compile speech/app/main.py` and JSON validation for the Colab
   notebook and both package manifests.
+- Hotfix probe verified FastAPI reports only whether the internal token is set,
+  accepts the configured token, rejects a wrong token, and never returns the
+  token in its health response.
+- Static launcher audit verified preview port 4173, stale listener cleanup,
+  separate Express/FastAPI environments, and the authenticated speech-proxy
+  startup check.
 - TypeScript parser validation of the React JSX and Vite config syntax, including the final recorder-stop and review-state edits.
 
 ### Not verified here; requires the target runtime or external services
