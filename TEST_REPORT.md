@@ -1,44 +1,47 @@
-# CarePilot AI — CUDA runtime hotfix test report
+# CarePilot AI — clinic-platform release validation
 
-## Root cause in the supplied Colab log
+Release: `carepilot-clinic-platform-2026-12-21-r3`
 
-CTranslate2 detected the Tesla T4 (`get_cuda_device_count() == 1`) and the launcher selected CUDA, but the speech worker could not load `libcublas.so.12`. Device enumeration checks the NVIDIA driver; it does not prove that CUDA 12 cuBLAS and cuDNN 9 user-space libraries are installed and visible to the dynamic linker.
+## Checks completed in this build environment
 
-The faster-whisper upstream installation guidance explicitly requires cuBLAS for CUDA 12 and cuDNN 9 for CUDA 12, and documents installing `nvidia-cublas-cu12` plus `nvidia-cudnn-cu12==9.*` and setting `LD_LIBRARY_PATH` before launching Python: https://github.com/SYSTRAN/faster-whisper#gpu .
+| Check | Result |
+|---|---|
+| `node --check server/src/index.js` | Passed |
+| `node --check server/src/consultation.js` | Passed |
+| `node --check server/src/workspace.js` | Passed |
+| Backend unit tests | 14 passed, 0 failed |
+| React JSX transpile/parser diagnostics | 0 diagnostics |
+| `COLAB_SETUP.py` Python syntax / AST parse | Passed |
+| Colab notebook JSON and single setup-cell structure | Passed |
+| Standalone launcher and notebook cell synchronized | Passed |
+| Release patcher against a clean mock GitHub checkout | Passed; 21 files overlaid |
+| Release patcher second run | Passed; 0 files changed (idempotent) |
+| Launcher feature-presence checks after patching | Passed |
+| ZIP archive integrity | Verified after packaging |
 
-## Changes in this package
+The 14 backend tests cover English, Urdu-script and Roman-Urdu symptom extraction; uncertain-speaker review; doctor-spoken measurements and Urdu numerals; patient-spoken values excluded from doctor-checked measurements; grounded/safe AI suggestions; doctor and assistant workspace isolation; no demo-doctor fallback for unassigned users; appointment conflict handling; patient portal privacy; doctor-only revenue access; and doctor-only release of lab reports to the patient portal.
 
-- Adds conditional NVIDIA CUDA runtime wheel installation only when a CUDA-capable GPU is detected and the libraries do not already load.
-- Locates NVIDIA wheel library directories and passes them through `LD_LIBRARY_PATH` to the FastAPI child process before Python starts.
-- Verifies `ctypes.CDLL('libcublas.so.12')` and `ctypes.CDLL('libcudnn.so.9')` before selecting CUDA.
-- Selects CUDA only when both CTranslate2 sees a GPU and the CUDA libraries load. Otherwise it selects CPU INT8.
-- Adds a defensive FastAPI-level fallback to CPU INT8 if the speech service is launched outside the supplied Colab launcher without the required libraries.
-- Reports the actual selected runtime in the FastAPI health response and launcher summary.
-- Retains the existing PyAV <19 fix, authenticated speech proxy, five-second clip workflow, real microphone waveform, synthetic audio upload probe, and Vite production preview on port 4173.
-- Preserves the specified GitHub repository URL and local demo mode by default.
+## Feature coverage in this release
 
-## Checks performed in this environment
+- Independent doctor registration with a clinic workspace and optional hospital affiliation.
+- Per-doctor assistant accounts; assistant intake and clinic workflow permissions; doctor-only scribe, final note approval, revenue and report release.
+- Patient intake with demographics, allergies, history, current medicines, consent and optional patient portal account.
+- Doctor AI Scribe with consent, doctor voice embedding, audio waveform, finalized audio clips, Urdu/English transcription, speaker estimates, clinical prompts, measurements, note draft and doctor approval.
+- Patient history summary and clinician-reviewed investigation suggestions.
+- Appointment booking with basic same-slot conflict prevention and clinic history/weather demand outlook.
+- Local lab request/result workflow and patient portal release of doctor-reviewed reports.
+- Clinic revenue capture and month comparison.
+- Due-date follow-up scheduling and provider adapters for WhatsApp Cloud API, Twilio SMS and SMTP, gated by patient opt-in and configuration.
 
-- `COLAB_SETUP.py` Python syntax compilation: passed.
-- FastAPI `speech/app/main.py` Python syntax compilation: passed.
-- Embedded notebook cell syntax compilation: passed.
-- Notebook JSON parsing and equality between embedded setup cell and `COLAB_SETUP.py`: passed.
-- Embedded GitHub source patcher Python syntax compilation: passed.
-- CUDA library path-probe code syntax and execution: passed (the build environment has no NVIDIA wheel packages, so it correctly returns no CUDA package paths).
-- Node `--check` on Express and clinical analysis modules: passed.
-- Clinical action/measurement unit tests: 5 passed, 0 failed.
-- ZIP integrity and required project files: passed (22 files).
+## Not verified in this environment
 
-## Not verified here
+- Full Vite production build and browser interaction against the complete npm dependency tree.
+- Full Express API integration with MongoDB/Atlas and a real Colab runtime.
+- Real T4 CUDA/cuBLAS/cuDNN inference and live Urdu/English microphone accuracy in this build session.
+- Live WhatsApp, Twilio or SMTP delivery (requires provider credentials, templates and consent tests).
+- Real hospital LIS/RIS/HIS integration (requires that hospital's approved interface, credentials and test catalogue).
+- Production identity verification, MFA, audit/compliance and clinical safety certification.
 
-This environment has no access to the user's live Colab T4 runtime, so it cannot verify installation of the large NVIDIA wheels, real cuBLAS/cuDNN dynamic loading on that T4, the full faster-whisper GPU synthetic audio probe, or browser microphone capture. The updated Colab notebook performs those checks in the user's runtime and will use CPU INT8 if the CUDA libraries still cannot load.
+The build environment does not contain the project's installed `node_modules`, the user's live Colab runtime, hospital APIs or messaging credentials. No claim is made that external hospital or messaging services have been connected. Local demo-mode records live inside the Colab runtime and are lost when that runtime's local storage is reset; use MongoDB Atlas for persistence.
 
-
-## Patcher regression checks
-
-- Applied to an original GitHub-style source snapshot with the original health response: passed.
-- Applied to a branch-variant health response with an additional field/format difference: passed.
-- Re-applied to the already-patched source: no changes; idempotency passed.
-- AST parse of patched FastAPI source: passed.
-- Notebook setup cell and standalone launcher match byte-for-byte: passed.
-- Original GitHub URL remains configured: passed.
+AI output is documentation and workflow assistance only. Suggestions are not diagnoses, prescriptions or automatic orders. A doctor must review clinical data and approve final notes and released reports.

@@ -1,4 +1,10 @@
 const normalizeText = value => String(value ?? '').replace(/\s+/g, ' ').trim();
+const normalizeDigits = value => String(value ?? '').replace(/[۰-۹٠-٩]/g, digit => {
+  const code = digit.charCodeAt(0);
+  if (code >= 0x06F0 && code <= 0x06F9) return String(code - 0x06F0);
+  if (code >= 0x0660 && code <= 0x0669) return String(code - 0x0660);
+  return digit;
+});
 const normalizeSpeaker = value => {
   const speaker = String(value || '').toLowerCase();
   if (speaker === 'doctor') return 'Doctor';
@@ -6,51 +12,56 @@ const normalizeSpeaker = value => {
   return 'Uncertain';
 };
 
+// Rules intentionally cover English, common Roman Urdu spellings, and Urdu script.
+// These are review prompts, not diagnostic rules.
 const ACTION_RULES = [
   {
-    key: 'measure-temperature',
-    action: 'Measure body temperature',
-    pattern: /\b(fever|febrile|feeling hot|high temperature|temperature is high)\b/i,
+    key: 'measure-temperature', symptom: 'Fever', action: 'Measure body temperature', possibleInvestigations: ['Consider CBC or another fever work-up only when supported by the history and examination.'],
+    pattern: /\b(fever|febrile|feeling hot|high temperature|temperature is high|bukhar|bukhaar|bukhar hai)\b|بخار/iu,
   },
   {
-    key: 'assess-respiratory-status',
-    action: 'Assess respiratory status',
-    pattern: /\b(difficulty breathing|shortness of breath|breathless|trouble breathing|cannot breathe|can't breathe)\b/i,
+    key: 'assess-respiratory-status', symptom: 'Breathing difficulty', action: 'Assess respiratory status', possibleInvestigations: ['Consider oxygen saturation and targeted respiratory investigations if clinically indicated.'],
+    pattern: /\b(difficulty breathing|shortness of breath|breathless|trouble breathing|cannot breathe|can't breathe|saans(?:\s+lenay|\s+lene)?\s+(?:mein\s+)?mushkil|saans phoolna)\b|سانس\s*(?:لینے\s*میں\s*)?(?:دشواری|مشکل)|سانس\s*پھول/iu,
   },
   {
-    key: 'assess-headache',
-    action: 'Assess headache severity and relevant clinical history',
-    pattern: /\b(headache|migraine|head hurts)\b/i,
+    key: 'assess-headache', symptom: 'Headache', action: 'Assess headache severity and relevant clinical history', possibleInvestigations: ['Consider neurological examination; further investigations depend on red flags and clinical assessment.'],
+    pattern: /\b(headaches?|migraine|head hurts|sar dard|sir dard)\b|سر\s*درد/iu,
   },
   {
-    key: 'assess-chest-pain',
-    action: 'Assess chest pain characteristics and relevant history',
-    pattern: /\b(chest pain|pain in (?:my )?chest|tightness in (?:my )?chest)\b/i,
+    key: 'assess-chest-pain', symptom: 'Chest pain', action: 'Assess chest pain characteristics and relevant history', possibleInvestigations: ['Consider ECG and urgent assessment when indicated by the clinical presentation.'],
+    pattern: /\b(chest pain|pain in (?:my )?chest|tightness in (?:my )?chest|seene mein dard|seenay mein dard)\b|سینے\s*میں\s*درد/iu,
   },
   {
-    key: 'assess-cough',
-    action: 'Assess cough and associated respiratory symptoms',
-    pattern: /\b(cough|coughing)\b/i,
+    key: 'assess-cough', symptom: 'Cough', action: 'Assess cough and associated respiratory symptoms', possibleInvestigations: ['Consider oxygen saturation or targeted respiratory tests if history and examination support them.'],
+    pattern: /\b(cough(?:ing)?|khansi|khaansi)\b|کھانسی/iu,
   },
   {
-    key: 'assess-dizziness',
-    action: 'Assess dizziness, onset, and associated symptoms',
-    pattern: /\b(dizz(?:y|iness)|lightheaded|fainted|fainting)\b/i,
+    key: 'assess-dizziness', symptom: 'Dizziness', action: 'Assess dizziness, onset, and associated symptoms',
+    pattern: /\b(dizz(?:y|iness)|lightheaded|fainted|fainting|chakkar)\b|چکر/iu,
   },
   {
-    key: 'assess-vomiting',
-    action: 'Assess vomiting frequency and hydration history',
-    pattern: /\b(vomit(?:ing)?|throwing up|nausea)\b/i,
+    key: 'assess-vomiting', symptom: 'Nausea or vomiting', action: 'Assess nausea, vomiting frequency, and hydration history', possibleInvestigations: ['Consider hydration/electrolyte assessment when clinically indicated.'],
+    pattern: /\b(vomit(?:ing)?|throwing up|nausea|ulti|ultee|matli)\b|الٹی|قے|متلی/iu,
   },
   {
-    key: 'assess-abdominal-pain',
-    action: 'Assess abdominal pain location and characteristics',
-    pattern: /\b(abdominal pain|stomach ache|stomach pain|tummy pain)\b/i,
+    key: 'assess-abdominal-pain', symptom: 'Abdominal / tummy pain', action: 'Assess abdominal pain location and characteristics', possibleInvestigations: ['Consider urinalysis or targeted blood tests only when supported by examination and history.'],
+    pattern: /\b(abdominal pain|stomach aches?|stomach pain|tummy aches?|tummy pain|tummy hurts|belly pain|pait mein dard|pet mein dard|pait dard|pet dard|pait mein takleef|pet mein takleef|pait dukh(?:ta|ti)?|pet dukh(?:ta|ti)?)\b|پیٹ\s*میں\s*(?:درد|تکلیف)|پیٹ\s*درد/iu,
   },
   {
-    key: 'verify-allergies',
-    action: 'Verify the reported allergy and reaction details',
-    pattern: /\b(allerg(?:y|ies|ic)|allergic reaction)\b/i,
+    key: 'assess-diarrhea', symptom: 'Diarrhoea', action: 'Assess stool frequency, hydration, and associated symptoms', possibleInvestigations: ['Consider electrolyte or stool assessment depending on duration, severity and clinical findings.'],
+    pattern: /\b(diarrh?ea|loose motions?|dast)\b|دست|اسہال/iu,
+  },
+  {
+    key: 'assess-sore-throat', symptom: 'Sore throat', action: 'Assess throat pain and swallowing symptoms',
+    pattern: /\b(sore throat|throat pain|gala dard|galay mein dard)\b|گلے\s*میں\s*درد|گلا\s*درد/iu,
+  },
+  {
+    key: 'assess-weakness', symptom: 'Weakness / fatigue', action: 'Assess weakness, fatigue, and onset',
+    pattern: /\b(weakness|fatigue|tiredness|kamzori|thakan)\b|کمزوری|تھکن/iu,
+  },
+  {
+    key: 'verify-allergies', symptom: 'Allergy', action: 'Verify the reported allergy and reaction details',
+    pattern: /\b(allerg(?:y|ies|ic)|allergic reaction)\b|الرجی/iu,
   },
 ];
 
@@ -65,35 +76,51 @@ const isOutOfExpectedRange = (type, values) => {
 export function extractDoctorMeasurements(segments = []) {
   const measurements = [];
   const add = (segment, index, type, value, unit, rawValues, hasExplicitUnit, numbers) => {
-    if (measurements.some(item => item.type === type && item.value === value && item.sourceText === segment.text)) return;
+    const sourceText = normalizeText(segment.text);
+    if (measurements.some(item => item.type === type && item.value === value && item.sourceText === sourceText)) return;
     const outOfRange = isOutOfExpectedRange(type, numbers);
+    const speaker = normalizeSpeaker(segment.speaker);
+    const speakerNeedsReview = speaker !== 'Doctor';
     measurements.push({
       id: `m-${index}-${type.toLowerCase().replace(/\s+/g, '-')}-${String(value).replace(/[^\d.]+/g, '-')}`,
       type,
       value,
       unit,
       originalSpokenValue: rawValues,
-      sourceText: segment.text,
-      speaker: 'Doctor',
-      needsReview: !hasExplicitUnit || outOfRange,
-      reviewReason: outOfRange ? 'The value is outside the expected input range. Verify it.' : (!hasExplicitUnit ? 'The unit was not spoken explicitly. Please verify it.' : ''),
+      sourceText,
+      speaker,
+      needsReview: true,
+      reviewed: false,
+      reviewReason: outOfRange
+        ? 'The value is outside the expected input range. Verify it against the recording.'
+        : speakerNeedsReview
+          ? `This segment was labelled ${speaker}. Verify that the measurement was spoken by the doctor.`
+          : !hasExplicitUnit
+            ? 'The unit was not spoken explicitly. Please verify it.'
+            : 'Confirm that this is the value the doctor stated.',
       unitMissing: !hasExplicitUnit,
+      speakerNeedsReview,
     });
   };
 
   segments.forEach((rawSegment, index) => {
-    const segment = { ...rawSegment, text: normalizeText(rawSegment?.text) };
-    if (!segment.text || normalizeSpeaker(segment.speaker) !== 'Doctor') return;
-    const text = segment.text;
+    const text = normalizeDigits(normalizeText(rawSegment?.text));
+    if (!text) return;
+    // Only a Doctor or Uncertain segment can be a candidate for a doctor-
+    // reported measurement. Patient speech must not be presented as a
+    // measurement the clinician checked. Uncertain candidates stay visible
+    // but are explicitly flagged for speaker verification.
+    if (normalizeSpeaker(rawSegment?.speaker) === 'Patient / other') return;
+    const segment = { ...rawSegment, text };
 
-    const bp = text.match(/\b(?:blood\s*pressure|bp)\s*(?:is|of|at|:)?\s*(\d{2,3})\s*(?:\/|over)\s*(\d{2,3})\s*(mm\s*hg|millimet(?:er|re)s?\s+of\s+mercury)?\b/i);
+    const bp = text.match(/(?:\b(?:blood\s*pressure|bp)\b|بلڈ\s*پریشر)\s*(?:is|of|at|:|hai|ہے)?\s*(\d{2,3})\s*(?:\/|over|by|بٹا)\s*(\d{2,3})\s*(mm\s*hg|millimet(?:er|re)s?\s+of\s+mercury)?/iu);
     if (bp) {
       const values = [Number(bp[1]), Number(bp[2])];
       add(segment, index, 'Blood pressure', `${bp[1]}/${bp[2]}`, bp[3] ? 'mmHg' : '', bp[0], Boolean(bp[3]), values);
     }
 
-    const temp = text.match(/\b(?:temperature|temp)\s*(?:is|of|at|:)?\s*(\d{2}(?:\.\d{1,2})?)\s*(?:°\s*)?(celsius|fahrenheit|degrees?\s*c|degrees?\s*f|°c|°f|c|f)?\b/i)
-      || text.match(/\b(\d{2}(?:\.\d{1,2})?)\s*(°\s*c|°\s*f|celsius|fahrenheit)\b/i);
+    const temp = text.match(/(?:\b(?:body\s*)?(?:temperature|temp)\b|\b(?:darja(?:h)?(?:\s+e)?\s+hararat|hararat)\b|درجہ\s*حرارت|حرارت)\s*(?:is|of|at|:|hai|hay|ہے|تھا|تھی)?\s*(\d{2}(?:\.\d{1,2})?)\s*(?:°\s*)?(celsius|centigrade|fahrenheit|degrees?\s*c|degrees?\s*f|°c|°f|c|f)?/iu)
+      || text.match(/(\d{2}(?:\.\d{1,2})?)\s*(°\s*c|°\s*f|celsius|centigrade|fahrenheit|degrees?\s*c|degrees?\s*f)/iu);
     if (temp) {
       const number = Number(temp[1]);
       const rawUnit = String(temp[2] || '').toLowerCase();
@@ -102,16 +129,14 @@ export function extractDoctorMeasurements(segments = []) {
       add(segment, index, 'Temperature', String(temp[1]), unit, temp[0], explicit, [number]);
     }
 
-    const pulse = text.match(/\b(?:pulse|heart\s*rate|hr)\s*(?:is|of|at|:)?\s*(\d{2,3})\s*(bpm|beats?\s+per\s+minute)?\b/i);
+    const pulse = text.match(/(?:\b(?:pulse|heart\s*rate|hr|nabz)\b|نبض)\s*(?:is|of|at|:|hai|ہے)?\s*(\d{2,3})\s*(bpm|beats?\s+per\s+minute)?/iu);
     if (pulse) {
-      const number = Number(pulse[1]);
-      add(segment, index, 'Pulse', pulse[1], pulse[2] ? 'bpm' : '', pulse[0], Boolean(pulse[2]), [number]);
+      add(segment, index, 'Pulse', pulse[1], pulse[2] ? 'bpm' : '', pulse[0], Boolean(pulse[2]), [Number(pulse[1])]);
     }
 
-    const oxygen = text.match(/\b(?:oxygen\s*saturation|spo2|o2\s*sat(?:uration)?)\s*(?:is|of|at|:)?\s*(\d{2,3})\s*(%|percent)?\b/i);
+    const oxygen = text.match(/(?:\b(?:oxygen\s*saturation|spo2|o2\s*sat(?:uration)?)\b|آکسیجن\s*سیچوریشن)\s*(?:is|of|at|:|hai|ہے)?\s*(\d{2,3})\s*(%|percent)?/iu);
     if (oxygen) {
-      const number = Number(oxygen[1]);
-      add(segment, index, 'Oxygen saturation', oxygen[1], oxygen[2] ? '%' : '', oxygen[0], Boolean(oxygen[2]), [number]);
+      add(segment, index, 'Oxygen saturation', oxygen[1], oxygen[2] ? '%' : '', oxygen[0], Boolean(oxygen[2]), [Number(oxygen[1])]);
     }
   });
   return measurements;
@@ -121,35 +146,71 @@ export function analyzeConsultation(segments = []) {
   const safeSegments = Array.isArray(segments) ? segments.slice(0, 500).map(segment => ({
     text: normalizeText(segment?.text).slice(0, 3000),
     speaker: normalizeSpeaker(segment?.speaker),
+    start: Number.isFinite(Number(segment?.start)) ? Number(segment.start) : null,
+    end: Number.isFinite(Number(segment?.end)) ? Number(segment.end) : null,
   })).filter(segment => segment.text) : [];
   const patientSegments = safeSegments.filter(segment => segment.speaker === 'Patient / other');
+  // Short utterances often cannot be speaker-matched reliably. Keep possible
+  // symptoms from Uncertain segments visible, but explicitly require review.
+  const symptomCandidates = safeSegments.filter(segment => segment.speaker !== 'Doctor');
+  // A symptom phrase can be split at a five-second clip boundary. Also inspect
+  // adjacent, nearly-contiguous non-doctor segments as one phrase.
+  for (let index = 0; index < safeSegments.length - 1; index += 1) {
+    const first = safeSegments[index];
+    const second = safeSegments[index + 1];
+    if (first.speaker === 'Doctor' || second.speaker === 'Doctor') continue;
+    const gap = first.end != null && second.start != null ? second.start - first.end : 0;
+    if (gap <= 2.0 && gap >= -0.5) {
+      symptomCandidates.push({
+        text: `${first.text} ${second.text}`.slice(0, 3000),
+        speaker: first.speaker === second.speaker ? first.speaker : 'Uncertain',
+        start: first.start,
+        end: second.end,
+      });
+    }
+  }
   const doctorSegments = safeSegments.filter(segment => segment.speaker === 'Doctor');
   const suggestions = [];
+  const symptoms = [];
+  const seenSymptoms = new Set();
 
   for (const rule of ACTION_RULES) {
-    const source = patientSegments.find(segment => rule.pattern.test(segment.text));
-    if (source) {
+    const matches = symptomCandidates.filter(segment => rule.pattern.test(segment.text));
+    if (!matches.length) continue;
+    const source = matches[0];
+    const uncertainSpeaker = source.speaker === 'Uncertain';
+    const symptomId = `${rule.key}-${symptoms.length}`;
+    symptoms.push({
+      id: symptomId,
+      key: rule.key,
+      symptom: rule.symptom,
+      sourceText: source.text.slice(0, 300),
+      speaker: source.speaker,
+      needsSpeakerReview: uncertainSpeaker,
+      status: 'Needs confirmation',
+    });
+    if (!seenSymptoms.has(rule.key)) {
+      seenSymptoms.add(rule.key);
       suggestions.push({
         key: rule.key,
+        symptom: rule.symptom,
         action: rule.action,
-        reason: `Patient statement: “${source.text.slice(0, 260)}”`,
+        possibleInvestigations: rule.possibleInvestigations || [],
+        reason: `${source.speaker === 'Uncertain' ? 'Uncertain-speaker statement (verify speaker)' : 'Patient statement'}: “${source.text.slice(0, 260)}”`,
         trigger: source.text.slice(0, 260),
         status: 'Suggested',
-        source: 'Clinical review prompt',
+        source: 'Multilingual clinical review prompt',
+        needsSpeakerReview: uncertainSpeaker,
       });
     }
   }
 
   const completionPatterns = [
-    { key: 'measure-temperature', pattern: /\b(?:temperature|temp)\b.{0,45}\b(?:checked|measured|recorded|taken)\b|\b(?:checked|measured|recorded|taken)\b.{0,45}\b(?:temperature|temp)\b/i },
-    { key: 'assess-respiratory-status', pattern: /\b(?:respiratory|breathing|oxygen|spo2)\b.{0,60}\b(?:checked|assessed|examined|measured|recorded)\b|\b(?:checked|assessed|examined)\b.{0,60}\b(?:respiratory|breathing)\b/i },
-    { key: 'assess-headache', pattern: /\b(?:headache|pain)\b.{0,60}\b(?:assessed|checked|reviewed|asked)\b|\b(?:assessed|checked|reviewed|asked)\b.{0,60}\b(?:headache|pain)\b/i },
-    { key: 'assess-chest-pain', pattern: /\b(?:chest pain|chest)\b.{0,60}\b(?:assessed|checked|reviewed)\b|\b(?:assessed|checked|reviewed)\b.{0,60}\b(?:chest pain|chest)\b/i },
-    { key: 'assess-cough', pattern: /\b(?:cough|respiratory symptoms)\b.{0,60}\b(?:assessed|checked|reviewed)\b|\b(?:assessed|checked|reviewed)\b.{0,60}\b(?:cough|respiratory symptoms)\b/i },
-    { key: 'assess-dizziness', pattern: /\b(?:dizziness|lightheadedness)\b.{0,60}\b(?:assessed|checked|reviewed)\b|\b(?:assessed|checked|reviewed)\b.{0,60}\b(?:dizziness|lightheadedness)\b/i },
-    { key: 'assess-vomiting', pattern: /\b(?:vomiting|nausea|hydration)\b.{0,60}\b(?:assessed|checked|reviewed)\b|\b(?:assessed|checked|reviewed)\b.{0,60}\b(?:vomiting|nausea|hydration)\b/i },
-    { key: 'assess-abdominal-pain', pattern: /\b(?:abdominal|stomach)\b.{0,60}\b(?:pain|assessed|checked|reviewed)\b|\b(?:assessed|checked|reviewed)\b.{0,60}\b(?:abdominal|stomach)\b/i },
-    { key: 'verify-allergies', pattern: /\b(?:allerg(?:y|ies)|allergic reaction)\b.{0,60}\b(?:verified|checked|reviewed|confirmed)\b|\b(?:verified|checked|reviewed|confirmed)\b.{0,60}\b(?:allerg(?:y|ies)|allergic reaction)\b/i },
+    { key: 'measure-temperature', pattern: /(?:\b(?:temperature|temp|darja\s+e?\s*hararat)\b|درجہ\s*حرارت).{0,70}(?:\b(?:checked|measured|recorded|taken|check|kar\s+li|liya)\b|چیک\s*کر\s*لی|ناپ\s*لی)|(?:\b(?:checked|measured|recorded|taken)\b|چیک\s*کر\s*لی).{0,70}(?:\b(?:temperature|temp)\b|درجہ\s*حرارت)/iu },
+    { key: 'assess-respiratory-status', pattern: /(?:\b(?:respiratory|breathing|oxygen|spo2)\b|سانس|آکسیجن).{0,70}(?:\b(?:checked|assessed|examined|measured|recorded)\b|چیک\s*کیا|دیکھا)|(?:\b(?:checked|assessed|examined)\b).{0,70}(?:\b(?:respiratory|breathing)\b|سانس)/iu },
+    { key: 'assess-abdominal-pain', pattern: /(?:\b(?:abdominal|stomach|tummy|pait|pet)\b|پیٹ).{0,70}(?:\b(?:assessed|checked|reviewed|asked|examined)\b|دیکھا|پوچھا)|(?:\b(?:assessed|checked|reviewed|asked)\b).{0,70}(?:\b(?:abdominal|stomach|tummy)\b|پیٹ)/iu },
+    { key: 'assess-headache', pattern: /(?:\b(?:headache|pain|sar dard|sir dard)\b|سر\s*درد).{0,70}(?:\b(?:assessed|checked|reviewed|asked)\b|پوچھا|دیکھا)|(?:\b(?:assessed|checked|reviewed|asked)\b).{0,70}(?:\b(?:headache|pain)\b|سر\s*درد)/iu },
+    { key: 'verify-allergies', pattern: /(?:\b(?:allerg(?:y|ies)|allergic reaction)\b|الرجی).{0,70}(?:\b(?:verified|checked|reviewed|confirmed)\b|چیک\s*کی|تصدیق)|(?:\b(?:verified|checked|reviewed|confirmed)\b).{0,70}(?:\b(?:allerg(?:y|ies))\b|الرجی)/iu },
   ];
   const completionCandidates = [];
   for (const doctorSegment of doctorSegments) {
@@ -169,8 +230,11 @@ export function analyzeConsultation(segments = []) {
   }
 
   return {
+    symptoms,
     suggestions,
     completionCandidates,
+    // Keep measurements from Uncertain segments too, so a short doctor reading
+    // is not silently lost. The UI flags every value for explicit verification.
     measurements: extractDoctorMeasurements(safeSegments),
     speakerRecognitionNote: 'Speaker labels are voice-match estimates. Review and correct them before approving clinical notes.',
   };
@@ -184,7 +248,7 @@ export function mergeAISuggestions(baseSuggestions, aiSuggestions, patientSegmen
     const action = normalizeText(item?.action).slice(0, 160);
     const trigger = normalizeText(item?.trigger).slice(0, 260);
     if (!action || !trigger || !statements.some(statement => statement.includes(trigger.toLowerCase()))) continue;
-    if (/\b(diagnos(?:e|is)|prescrib(?:e|ing)|medicat(?:ion|e)|drug order|place an order|treatment plan)\b/i.test(action)) continue;
+    if (/\b(diagnos(?:e|is)|prescrib(?:e|ing)|medicat(?:ion|e)|drug order|place an order|treatment plan)\b/i.test(action) || /\b(?:order|request|submit)\s+(?:a\s+)?(?:test|lab|investigation|cbc)\b/i.test(action)) continue;
     if (seen.has(action.toLowerCase())) continue;
     seen.add(action.toLowerCase());
     merged.push({
@@ -193,6 +257,7 @@ export function mergeAISuggestions(baseSuggestions, aiSuggestions, patientSegmen
       reason: `Patient statement: “${trigger}”`,
       trigger,
       status: 'Suggested',
+      possibleInvestigations: [],
       source: 'AI suggestion — doctor review required',
     });
   }

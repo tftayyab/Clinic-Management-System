@@ -200,6 +200,9 @@ function App() {
   const [segments, setSegments] = useState([]);
   const [selected, setSelected] = useState(null);
   const [login, setLogin] = useState({ email: 'doctor@carepilot.demo', password: 'CarePilot123!' });
+  const [registeringDoctor, setRegisteringDoctor] = useState(false);
+  const [doctorSignup, setDoctorSignup] = useState({ name: '', email: '', password: '', clinicName: '', hospitalName: '', specialty: '' });
+  const [signupError, setSignupError] = useState('');
   const [query, setQuery] = useState('');
 
   const [recording, setRecording] = useState(false);
@@ -217,6 +220,13 @@ function App() {
   const [voiceEnrolled, setVoiceEnrolled] = useState(false);
   const [voiceStatus, setVoiceStatus] = useState('Checking speaker-recognition service…');
   const [actions, setActions] = useState([]);
+  const [symptoms, setSymptoms] = useState([]);
+  const [transcriptionLanguage, setTranscriptionLanguage] = useState('ur');
+  const [reviewReady, setReviewReady] = useState(false);
+  const [clinicalReviewConfirmed, setClinicalReviewConfirmed] = useState(false);
+  const [recordedConsultation, setRecordedConsultation] = useState(false);
+  const [noSymptomsReviewed, setNoSymptomsReviewed] = useState(false);
+  const [noMeasurementsReviewed, setNoMeasurementsReviewed] = useState(false);
   const [completionCandidates, setCompletionCandidates] = useState([]);
   const [measurements, setMeasurements] = useState([]);
   const [analysisSource, setAnalysisSource] = useState('');
@@ -233,10 +243,12 @@ function App() {
   const sessionGenerationRef = useRef(0);
   const activeSessionTokenRef = useRef('');
   const latestAnalysisRef = useRef(null);
+  const pendingFinalResultRef = useRef(null);
   const latestTranscriptRef = useRef('');
   const latestSegmentsRef = useRef([]);
   const transcriptEditedRef = useRef(false);
   const handledCompletionRef = useRef(new Set());
+  const aiAnalysisInFlightRef = useRef(false);
   const enrollmentStreamRef = useRef(null);
   const enrollmentRecorderRef = useRef(null);
   const enrollmentTimerRef = useRef(null);
@@ -253,6 +265,13 @@ function App() {
     setTranscript('');
     setSegments([]);
     setActions([]);
+    setSymptoms([]);
+    setReviewReady(false);
+    setClinicalReviewConfirmed(false);
+    setRecordedConsultation(false);
+    setNoSymptomsReviewed(false);
+    setNoMeasurementsReviewed(false);
+    pendingFinalResultRef.current = null;
     setCompletionCandidates([]);
     handledCompletionRef.current.clear();
     setMeasurements([]);
@@ -304,7 +323,7 @@ function App() {
   }
 
   useEffect(() => { load(); }, [token]);
-  useEffect(() => { if (token) loadVoiceStatus(); }, [token]);
+  useEffect(() => { if (token && user?.role === 'doctor') loadVoiceStatus(); }, [token, user?.role]);
 
   async function signIn(event) {
     event.preventDefault();
@@ -317,6 +336,21 @@ function App() {
       setUser(response.data.user);
     } catch (error) {
       alert(error.response?.data?.error || 'Login failed. Check the demo credentials.');
+    }
+  }
+
+  async function registerDoctor(event) {
+    event.preventDefault();
+    setSignupError('');
+    try {
+      const response = await api.post('/auth/register-doctor', doctorSignup);
+      localStorage.setItem('token', response.data.token);
+      localStorage.setItem('user', JSON.stringify(response.data.user));
+      api.defaults.headers.common['X-CarePilot-Token'] = response.data.token;
+      setToken(response.data.token);
+      setUser(response.data.user);
+    } catch (error) {
+      setSignupError(error.response?.data?.error || 'Could not create the doctor workspace.');
     }
   }
 
@@ -347,6 +381,13 @@ function App() {
     setTranscript('');
     setSegments([]);
     setActions([]);
+    setSymptoms([]);
+    setReviewReady(false);
+    setClinicalReviewConfirmed(false);
+    setRecordedConsultation(false);
+    setNoSymptomsReviewed(false);
+    setNoMeasurementsReviewed(false);
+    pendingFinalResultRef.current = null;
     setCompletionCandidates([]);
     setMeasurements([]);
     setAnalysisSource('');
@@ -397,6 +438,13 @@ function App() {
         return { ...item, status: old?.status || item.status || 'Suggested' };
       });
     });
+    setSymptoms(previous => {
+      const oldById = new Map(previous.map(item => [item.id, item]));
+      return (result.symptoms || []).map(item => {
+        const old = oldById.get(item.id);
+        return { ...item, status: old?.status || item.status || 'Needs confirmation' };
+      });
+    });
     setMeasurements(previous => {
       const oldById = new Map(previous.map(item => [item.id, item]));
       return (result.measurements || []).map(item => {
@@ -422,6 +470,20 @@ function App() {
     }
   }
 
+  function openClinicalReview(finalResult, expectedGeneration, expectedToken) {
+    if (expectedGeneration !== sessionGenerationRef.current || localStorage.getItem('token') !== expectedToken) return;
+    pendingFinalResultRef.current = finalResult;
+    setReviewReady(true);
+    setClinicalReviewConfirmed(false);
+    setNoSymptomsReviewed(false);
+    setNoMeasurementsReviewed(false);
+    setConsultationStatus('Recording stopped. Please confirm the symptoms and measurements CarePilot heard before generating the clinical note.');
+    setSpeechStatus('Transcription complete · waiting for doctor confirmation');
+    if (!String(finalResult?.text || '').trim()) {
+      setSpeechError('No speech was transcribed. Check the transcript and microphone input before continuing.');
+    }
+  }
+
   function queueAudioClip(blob, offsetSeconds, clipId, expectedGeneration, expectedToken) {
     const processClip = async () => {
       if (expectedGeneration !== sessionGenerationRef.current || !expectedToken || localStorage.getItem('token') !== expectedToken) return { ok: false, cancelled: true };
@@ -432,7 +494,8 @@ function App() {
         const mimeType = blob.type || 'audio/webm';
         form.append('audio', blob, `carepilot-clip-${clipId}.${mimeExtension(mimeType)}`);
         form.append('final', 'true');
-        setSpeechStatus(`Transcribing audio clip ${clipId + 1}…`);
+        form.append('language', transcriptionLanguage);
+        setSpeechStatus(`Transcribing audio clip ${clipId + 1} in ${transcriptionLanguage === 'ur' ? 'Urdu' : transcriptionLanguage === 'en' ? 'English' : 'auto-detect'} mode…`);
         const result = await speechRequest('/api/speech/api/transcribe', { method: 'POST', body: form });
         if (expectedGeneration !== sessionGenerationRef.current || localStorage.getItem('token') !== expectedToken) return { ok: false, cancelled: true };
         const clipSegments = (Array.isArray(result.segments) ? result.segments : []).map((segment, index) => ({
@@ -458,7 +521,19 @@ function App() {
           setVoiceAvailable(false);
           setVoiceStatus(result.speaker_note || 'Voice recognition is unavailable; speakers will be Uncertain.');
         }
-        if (combined.length) await refreshConsultationAnalysis(combined, false, expectedGeneration, expectedToken);
+        if (combined.length) {
+          // Fast, deterministic clinical prompts update after every finalized clip.
+          await refreshConsultationAnalysis(combined, false, expectedGeneration, expectedToken);
+          // Run the language-model enhancement less frequently, and only when
+          // the diarizer has identified patient speech. This avoids sending
+          // every five-second clip to Ollama and keeps the capture queue moving.
+          const hasPatientSpeech = combined.some(segment => segment.speaker === 'Patient / other');
+          if (hasPatientSpeech && (clipId + 1) % 3 === 0 && !aiAnalysisInFlightRef.current) {
+            aiAnalysisInFlightRef.current = true;
+            refreshConsultationAnalysis(combined, true, expectedGeneration, expectedToken)
+              .finally(() => { aiAnalysisInFlightRef.current = false; });
+          }
+        }
         return { ok: true, result };
       } catch (error) {
         if (expectedGeneration !== sessionGenerationRef.current || localStorage.getItem('token') !== expectedToken) return { ok: false, cancelled: true };
@@ -496,7 +571,7 @@ function App() {
         ? await refreshConsultationAnalysis(finalSegments, true, expectedGeneration, expectedToken)
         : null;
       if (expectedGeneration !== sessionGenerationRef.current || localStorage.getItem('token') !== expectedToken) return;
-      await generateNotesAfterStop({
+      openClinicalReview({
         text: latestTranscriptRef.current,
         segments: finalSegments,
         analysis: finalAnalysis || latestAnalysisRef.current,
@@ -593,7 +668,7 @@ function App() {
         ? await refreshConsultationAnalysis(finalSegments, true, expectedGeneration, expectedToken)
         : null;
       if (expectedGeneration !== sessionGenerationRef.current || localStorage.getItem('token') !== expectedToken) return;
-      await generateNotesAfterStop({
+      openClinicalReview({
         text: latestTranscriptRef.current,
         segments: finalSegments,
         analysis: finalAnalysis || latestAnalysisRef.current,
@@ -610,7 +685,8 @@ function App() {
   }
 
   function updateSegment(index, changes) {
-    invalidateDraft('Transcript segment changed. Regenerate the clinical note before approving it.');
+    invalidateDraft('Transcript segment changed. Review the updated clinical details before generating the note.');
+    setClinicalReviewConfirmed(false);
     const next = segments.map((segment, currentIndex) => currentIndex === index ? { ...segment, ...changes } : segment);
     latestSegmentsRef.current = next;
     setSegments(next);
@@ -618,7 +694,11 @@ function App() {
     latestTranscriptRef.current = combined;
     transcriptEditedRef.current = false;
     setTranscript(combined);
-    if (Object.prototype.hasOwnProperty.call(changes, 'speaker')) refreshConsultationAnalysis(next, false);
+    if (recordedConsultation) {
+      pendingFinalResultRef.current = { text: combined, segments: next, analysis: latestAnalysisRef.current };
+      setReviewReady(true);
+    }
+    if (Object.prototype.hasOwnProperty.call(changes, 'speaker') || Object.prototype.hasOwnProperty.call(changes, 'text')) refreshConsultationAnalysis(next, false);
   }
 
   function formatTranscriptForNotes(sourceSegments) {
@@ -635,11 +715,14 @@ function App() {
   }
 
   function consultationContext(sourceSegments, analysis) {
-    const measurementRows = (analysis?.measurements || measurements).map(item =>
-      `- ${item.type}: ${item.value} ${item.unit}; original phrase: “${item.sourceText}”; ${item.needsReview ? 'needs doctor verification' : 'extracted value; verify against source'}`
+    const measurementRows = measurements.map(item =>
+      `- ${item.type}: ${item.value} ${item.unit}; original phrase: “${item.sourceText}”; speaker: ${item.speaker || 'Uncertain'}; ${item.needsReview ? 'still needs doctor verification' : 'confirmed by doctor'}`
     );
-    const actionRows = (analysis?.suggestions || actions).filter(item => item.status !== 'Dismissed by doctor').map(item =>
+    const actionRows = actions.filter(item => item.status !== 'Dismissed by doctor').map(item =>
       `- ${item.action} [${item.status || 'Suggested'}] — ${item.reason}`
+    );
+    const confirmedSymptoms = symptoms.filter(item => item.status === 'Confirmed by doctor').map(item =>
+      `- ${item.symptom}; source phrase: “${item.sourceText}”; speaker: ${item.speaker}`
     );
     const patientRecord = selected ? { id: selected.id, name: selected.name, age: selected.age, gender: selected.gender, allergies: selected.allergies, medicalHistory: selected.history } : null;
     return [
@@ -647,8 +730,10 @@ function App() {
       patientRecord ? JSON.stringify(patientRecord) : 'No patient selected.',
       'CONSULTATION TRANSCRIPT WITH SPEAKER LABELS:',
       formatTranscriptForNotes(sourceSegments),
-      'DOCTOR-SPOKEN MEASUREMENTS (unverified; do not add missing values):',
-      measurementRows.length ? measurementRows.join('\n') : 'None extracted.',
+      'PATIENT SYMPTOMS CONFIRMED BY THE DOCTOR (do not add unconfirmed or dismissed symptom matches):',
+      confirmedSymptoms.length ? confirmedSymptoms.join('\n') : 'No symptom matches were confirmed by the doctor.',
+      'DOCTOR-SPOKEN MEASUREMENTS (preserve only the values listed; do not add missing values):',
+      measurementRows.length ? measurementRows.join('\n') : 'No measurements extracted.',
       'CLINICAL ACTION SUGGESTIONS (not orders; doctor review required):',
       actionRows.length ? actionRows.join('\n') : 'No action suggestions were generated.',
     ].join('\n\n');
@@ -693,6 +778,54 @@ function App() {
     }
   }
 
+  function confirmSymptom(id) {
+    setSymptoms(previous => previous.map(item => item.id === id ? { ...item, status: 'Confirmed by doctor' } : item));
+    setClinicalReviewConfirmed(false);
+  }
+
+  function dismissSymptom(id) {
+    const item = symptoms.find(symptom => symptom.id === id);
+    setSymptoms(previous => previous.map(symptom => symptom.id === id ? { ...symptom, status: 'Not heard / dismissed by doctor' } : symptom));
+    if (item?.key) {
+      const stillConfirmed = symptoms.some(symptom => symptom.key === item.key && symptom.id !== id && symptom.status === 'Confirmed by doctor');
+      if (!stillConfirmed) setActions(previous => previous.map(action => action.key === item.key ? { ...action, status: 'Dismissed by doctor' } : action));
+    }
+    setClinicalReviewConfirmed(false);
+  }
+
+  async function confirmConsultationReview() {
+    if (!reviewReady || !pendingFinalResultRef.current) return;
+    if (!String(pendingFinalResultRef.current.text || '').trim()) {
+      setSpeechError('There is no transcript to review. Record the consultation again or enter the transcript first.');
+      return;
+    }
+    const pendingSymptoms = symptoms.filter(item => !['Confirmed by doctor', 'Not heard / dismissed by doctor'].includes(item.status));
+    if (pendingSymptoms.length) {
+      setSpeechError('Please confirm or dismiss every possible symptom before generating the note.');
+      return;
+    }
+    if (symptoms.length === 0 && !noSymptomsReviewed) {
+      setSpeechError('Please confirm that you reviewed the transcript and no symptom phrase was detected.');
+      return;
+    }
+    const unconfirmedMeasurements = measurements.filter(item => item.needsReview);
+    if (unconfirmedMeasurements.length) {
+      setSpeechError('Please verify every extracted doctor measurement before generating the note.');
+      return;
+    }
+    if (measurements.length === 0 && !noMeasurementsReviewed) {
+      setSpeechError('Please confirm that you reviewed the transcript and no doctor measurement was detected.');
+      return;
+    }
+    const finalResult = pendingFinalResultRef.current;
+    const expectedGeneration = sessionGenerationRef.current;
+    const expectedToken = localStorage.getItem('token') || '';
+    setSpeechError('');
+    setReviewReady(false);
+    setClinicalReviewConfirmed(true);
+    await generateNotesAfterStop(finalResult, expectedGeneration, expectedToken);
+  }
+
   async function startMic() {
     if (recording || startingRecording || finalizing || enrolling || hasUnfinalizedAudio) return;
     if (!selected) {
@@ -714,6 +847,13 @@ function App() {
     setTranscript('');
     setSegments([]);
     setActions([]);
+    setSymptoms([]);
+    setReviewReady(false);
+    setClinicalReviewConfirmed(false);
+    setRecordedConsultation(true);
+    setNoSymptomsReviewed(false);
+    setNoMeasurementsReviewed(false);
+    pendingFinalResultRef.current = null;
     setCompletionCandidates([]);
     handledCompletionRef.current.clear();
     setMeasurements([]);
@@ -866,6 +1006,8 @@ function App() {
 
   function changeMeasurement(id, changes) {
     invalidateDraft('A measurement was edited. Confirm it and regenerate the clinical note before approval.');
+    setClinicalReviewConfirmed(false);
+    if (recordedConsultation && !recording) setReviewReady(true);
     setMeasurements(previous => previous.map(item => item.id === id
       ? { ...item, ...changes, needsReview: true, reviewReason: 'Edited by doctor; confirm before note approval.' }
       : item));
@@ -873,6 +1015,7 @@ function App() {
 
   function confirmAction(key) {
     invalidateDraft('Checklist review changed. Regenerate the clinical note before approving it.');
+    if (recordedConsultation) { setClinicalReviewConfirmed(false); if (!recording) setReviewReady(true); }
     handledCompletionRef.current.add(key);
     setActions(previous => previous.map(item => item.key === key ? { ...item, status: 'Completed by doctor' } : item));
     setCompletionCandidates(previous => previous.filter(item => item.key !== key));
@@ -880,6 +1023,7 @@ function App() {
 
   function dismissAction(key) {
     invalidateDraft('Checklist review changed. Regenerate the clinical note before approving it.');
+    if (recordedConsultation) { setClinicalReviewConfirmed(false); if (!recording) setReviewReady(true); }
     handledCompletionRef.current.add(key);
     setActions(previous => previous.map(item => item.key === key ? { ...item, status: 'Dismissed by doctor' } : item));
     setCompletionCandidates(previous => previous.filter(item => item.key !== key));
@@ -887,6 +1031,7 @@ function App() {
 
   function confirmMeasurement(id) {
     invalidateDraft('Measurement verified. Regenerate the clinical note before approving it.');
+    setClinicalReviewConfirmed(false);
     setMeasurements(previous => previous.map(item => item.id === id
       ? { ...item, needsReview: false, reviewed: true, reviewReason: 'Verified by doctor.' }
       : item));
@@ -904,6 +1049,10 @@ function App() {
 
   async function saveNote() {
     if (!ai.trim() || !selected || user?.role !== 'doctor' || busy) return;
+    if (recordedConsultation && !clinicalReviewConfirmed) {
+      alert('Confirm the symptoms and measurements CarePilot heard before approving this note.');
+      return;
+    }
     if (measurements.some(item => item.needsReview)) {
       alert('Review and confirm each flagged measurement before approving this note.');
       return;
@@ -959,24 +1108,51 @@ function App() {
         <div className="login-card">
           <div className="brand"><HeartPulse /> CarePilot AI</div>
           <p className="muted">A smarter workspace for independent clinics</p>
-          <h1>Welcome back</h1>
-          <form onSubmit={signIn}>
-            <label>Email</label>
-            <input value={login.email} onChange={event => setLogin({ ...login, email: event.target.value })} />
-            <label>Password</label>
-            <input type="password" value={login.password} onChange={event => setLogin({ ...login, password: event.target.value })} />
-            <button className="primary full">Sign in</button>
-          </form>
-          <small>Demo: doctor@carepilot.demo · CarePilot123!</small>
+          <h1>{registeringDoctor ? 'Create your clinic workspace' : 'Welcome back'}</h1>
+          {registeringDoctor ? (
+            <form onSubmit={registerDoctor} className="doctor-signup-form">
+              <label>Doctor name</label>
+              <input required value={doctorSignup.name} onChange={event => setDoctorSignup({ ...doctorSignup, name: event.target.value })} placeholder="Dr. Your Name" />
+              <label>Email</label>
+              <input required type="email" value={doctorSignup.email} onChange={event => setDoctorSignup({ ...doctorSignup, email: event.target.value })} />
+              <label>Password (at least 10 characters)</label>
+              <input required minLength="10" type="password" value={doctorSignup.password} onChange={event => setDoctorSignup({ ...doctorSignup, password: event.target.value })} />
+              <label>Clinic / practice name</label>
+              <input required value={doctorSignup.clinicName} onChange={event => setDoctorSignup({ ...doctorSignup, clinicName: event.target.value })} placeholder="Your independent clinic" />
+              <label>Hospital affiliation (optional)</label>
+              <input value={doctorSignup.hospitalName} onChange={event => setDoctorSignup({ ...doctorSignup, hospitalName: event.target.value })} placeholder="Hospital name, if applicable" />
+              <label>Specialty (optional)</label>
+              <input value={doctorSignup.specialty} onChange={event => setDoctorSignup({ ...doctorSignup, specialty: event.target.value })} placeholder="e.g. General Medicine" />
+              {signupError && <div className="speech-error">{signupError}</div>}
+              <button className="primary full">Create my separate workspace</button>
+              <button type="button" className="secondary full" onClick={() => { setRegisteringDoctor(false); setSignupError(''); }}>Back to sign in</button>
+            </form>
+          ) : (
+            <>
+              <form onSubmit={signIn}>
+                <label>Email</label>
+                <input value={login.email} onChange={event => setLogin({ ...login, email: event.target.value })} />
+                <label>Password</label>
+                <input type="password" value={login.password} onChange={event => setLogin({ ...login, password: event.target.value })} />
+                <button className="primary full">Sign in</button>
+              </form>
+              <small>Demo: doctor@carepilot.demo · CarePilot123!</small>
+              <button type="button" className="text-button signup-link" onClick={() => setRegisteringDoctor(true)}>Are you a doctor? Create your independent clinic workspace</button>
+            </>
+          )}
         </div>
       </div>
     );
   }
 
+  if (user?.role === 'patient') return <PatientPortal user={user} onLogout={logout} />;
+
   const nav = [
     ['Dashboard', LayoutDashboard], ['Patients', Users], ['Appointments', CalendarDays],
-    ['AI Scribe', Mic], ['Clinical Assistant', Brain], ['Lab & Reports', FlaskConical],
-    ['Follow-ups', Bell], ['Analytics', TrendingUp],
+    ...(user?.role === 'doctor' ? [['AI Scribe', Mic]] : []),
+    ['Clinical Assistant', Brain], ['Lab & Reports', FlaskConical],
+    ['Follow-ups', Bell],
+    ...(user?.role === 'doctor' ? [['Analytics', TrendingUp], ['Team & Assistants', UserRound]] : []),
   ];
   const filtered = data.patients.filter(patient => patient.name.toLowerCase().includes(query.toLowerCase()));
   const activeActions = actions.filter(item => item.status !== 'Dismissed by doctor');
@@ -986,7 +1162,7 @@ function App() {
     <div className="app">
       <aside className={mobile ? 'sidebar open' : 'sidebar'}>
         <div className="brand"><HeartPulse /> CarePilot <span>AI</span></div>
-        <div className="clinic">DOCTOR WORKSPACE</div>
+        <div className="clinic">{user?.role === 'assistant' ? 'CLINIC ASSISTANT' : 'DOCTOR WORKSPACE'}</div>
         {nav.map(([name, Icon]) => (
           <button key={name} className={tab === name ? 'nav active' : 'nav'} onClick={() => { if ((recording || startingRecording || finalizing || enrolling || hasUnfinalizedAudio) && name !== 'AI Scribe') { alert('Stop recording, retry incomplete audio, and wait for consultation processing or voice enrollment before leaving AI Scribe.'); return; } setTab(name); setMobile(false); }}>
             <Icon size={18} />{name}
@@ -1002,7 +1178,7 @@ function App() {
       <main>
         <header>
           <button className="iconbtn mobile-menu" onClick={() => setMobile(!mobile)}><Menu /></button>
-          <div><b>{tab}</b><small>Monday · Clinic overview</small></div>
+          <div><b>{tab}</b><small>{user?.clinicName || 'Independent clinic workspace'}{user?.hospitalName ? ` · ${user.hospitalName}` : user?.specialty ? ` · ${user.specialty}` : ''}</small></div>
           <div className="header-right"><span className="status-dot" /> System online <div className="avatar">{user?.name?.[0] || 'D'}</div></div>
         </header>
 
@@ -1010,13 +1186,16 @@ function App() {
           {tab === 'Dashboard' && <>
             <div className="welcome">
               <div><p className="eyebrow">YOUR CLINIC AT A GLANCE</p><h1>Good morning, {user?.name?.split(' ')[0]}</h1><p className="muted">Here is what is happening at your clinic today.</p></div>
-              <button className="primary" onClick={() => setTab('AI Scribe')}><Plus size={17} /> New consultation</button>
+              <button className="primary" onClick={() => setTab(user?.role === 'doctor' ? 'AI Scribe' : 'Patients')}><Plus size={17} /> {user?.role === 'doctor' ? 'New consultation' : 'Register patient'}</button>
             </div>
             <div className="stats">
               <Stat icon={Users} label="Total patients" value={data.patients.length} sub="Patient records" />
               <Stat icon={CalendarDays} label="Appointments today" value={data.appointments.length} sub="Scheduled visits" />
               <Stat icon={FlaskConical} label="Reports pending" value={data.labs.filter(item => item.status !== 'Report Ready').length} sub="Hospital requests" />
-              <Stat icon={TrendingUp} label="Revenue (sample)" value={`Rs ${data.transactions.reduce((sum, item) => sum + item.amount, 0).toLocaleString()}`} sub="Recorded consultations" />
+              {user?.role === 'doctor'
+                ? <Stat icon={TrendingUp} label="Revenue" value={`Rs ${data.transactions.reduce((sum, item) => sum + item.amount, 0).toLocaleString()}`} sub="Recorded consultations" />
+                : <Stat icon={Bell} label="Follow-ups due" value={data.followups.filter(item => item.status !== 'Completed' && new Date(`${item.due}T23:59:59`) >= new Date()).length} sub="Patient reminders" />
+              }
             </div>
             <div className="two">
               <div className="panel">
@@ -1030,25 +1209,18 @@ function App() {
                 ))}
               </div>
               <div className="panel ai-panel">
-                <div className="ai-icon"><Brain /></div><h3>AI clinic assistant</h3>
-                <p className="muted">Draft consultation notes, summarize patient history, and review possible investigations.</p>
-                <button className="primary" onClick={() => setTab('AI Scribe')}>Open AI Scribe <ChevronRight size={16} /></button>
+                <div className="ai-icon"><Brain /></div><h3>{user?.role === 'doctor' ? 'AI clinic assistant' : 'Patient intake workspace'}</h3>
+                <p className="muted">{user?.role === 'doctor' ? 'Prepare consultation notes, summarize patient history, and review possible investigations.' : 'Register arriving patients, review their history, arrange appointments, and coordinate reports for the doctor.'}</p>
+                <button className="primary" onClick={() => setTab(user?.role === 'doctor' ? 'AI Scribe' : 'Patients')}>{user?.role === 'doctor' ? 'Open AI Scribe' : 'Register patient'} <ChevronRight size={16} /></button>
                 <div className="safe">AI suggestions are drafts. Doctor approval is required.</div>
               </div>
             </div>
             <div className="panel"><div className="panel-head"><h3>Recent patients</h3><button className="link" onClick={() => setTab('Patients')}>All patients <ChevronRight size={15} /></button></div><PatientTable patients={data.patients.slice(0, 4)} onSelect={patient => { selectPatient(patient); setTab('Clinical Assistant'); }} /></div>
           </>}
 
-          {tab === 'Patients' && <div className="panel">
-            <div className="panel-head"><div><h2>Patients</h2><p className="muted">Your clinic's patient records</p></div><button className="primary" onClick={() => alert('Patient creation is not part of this existing prototype.') }><Plus size={16} /> Add patient</button></div>
-            <div className="search"><Search /><input placeholder="Search patients..." value={query} onChange={event => setQuery(event.target.value)} /></div>
-            <PatientTable patients={filtered} onSelect={patient => { selectPatient(patient); setTab('Clinical Assistant'); }} />
-          </div>}
+          {tab === 'Patients' && <PatientsWorkspace patients={filtered} onRefresh={load} onSelect={patient => { selectPatient(patient); setTab('Clinical Assistant'); }} />}
 
-          {tab === 'Appointments' && <div className="panel">
-            <div className="panel-head"><div><h2>Appointments</h2><p className="muted">Manage your daily schedule</p></div><button className="primary" onClick={() => alert('Appointment creation is not part of this existing prototype.') }><Plus size={16} /> New appointment</button></div>
-            {data.appointments.map(appointment => <div key={appointment.id || appointment.patient || appointment.time} className="appointment"><div className="time">{appointment.time}</div><div className="grow"><b>{appointment.patient}</b><small>{appointment.reason} · {appointment.date}</small></div><span className="pill blue">{appointment.status}</span></div>)}
-          </div>}
+          {tab === 'Appointments' && <AppointmentsWorkspace patients={data.patients} appointments={data.appointments} onRefresh={load} />}
 
           {tab === 'AI Scribe' && <>
             <div className="panel">
@@ -1068,24 +1240,59 @@ function App() {
               </select>
               {selected && <div className="selected-patient"><b>{selected.name}</b><span>{selected.id} · Age {selected.age} · {selected.gender}</span><small>Allergies: {selected.allergies || 'Not stated'}</small></div>}
 
+              <label>Transcription language</label>
+              <select value={transcriptionLanguage} onChange={event => setTranscriptionLanguage(event.target.value)} disabled={recording || startingRecording || finalizing || enrolling}>
+                <option value="ur">Urdu / Urdu-English conversation (recommended)</option>
+                <option value="auto">Auto-detect language</option>
+                <option value="en">English</option>
+              </select>
+              <small className="small-note language-help">For a consultation spoken mainly in Urdu or mixed Urdu and English, keep Urdu selected. Choose Auto-detect for other languages. Whisper still may mishear accents, names, and medical terms, so review the transcript.</small>
+
               <div className="privacy-notice"><ShieldCheck size={17} /><div><b>Patient consent and audio privacy</b><small>Obtain the patient's consent before recording. Audio is sent to this application's speech service for transcription; raw audio files are held temporarily for processing and then discarded. Do not record without consent.</small></div></div>
               <label className="consent-line patient-consent"><input type="checkbox" checked={patientConsent} onChange={event => setPatientConsent(event.target.checked)} disabled={recording || startingRecording} /> I confirm that the selected patient has consented to this consultation recording.</label>
 
               <div className="scribe-controls">
-                <div className="record-state"><span className={recording ? 'record-dot active' : 'record-dot'} /><div><b>{recording ? 'Recording active' : startingRecording ? 'Waiting for microphone permission…' : finalizing ? 'Finalizing consultation…' : speechStatus}</b><small>{recording ? speechStatus : 'Near-live transcription · Urdu and English auto-detection'}</small></div></div>
+                <div className="record-state"><span className={recording ? 'record-dot active' : 'record-dot'} /><div><b>{recording ? 'Recording active' : startingRecording ? 'Waiting for microphone permission…' : finalizing ? 'Finalizing consultation…' : speechStatus}</b><small>{recording ? speechStatus : `Near-live transcription · ${transcriptionLanguage === 'ur' ? 'Urdu / Urdu-English' : transcriptionLanguage === 'en' ? 'English' : 'language auto-detection'}`}</small></div></div>
                 <LiveAudioWaveform stream={microphoneStream} active={recording || startingRecording} />
                 <div className="actions">
                   <button className="secondary" disabled={recording || startingRecording || finalizing || enrolling || hasUnfinalizedAudio || !selected || !patientConsent} onClick={startMic}><Mic size={16} /> Start Recording</button>
                   <button className="secondary stop-button" disabled={!recording} onClick={stopMic}>Stop Recording</button>
                   {hasUnfinalizedAudio && <button className="secondary" disabled={recording || finalizing} onClick={retryFailedAudio}>Retry failed audio clips</button>}
-                  <button className="primary" disabled={busy || !transcript.trim() || recording || finalizing || hasUnfinalizedAudio} onClick={generateNotesManually}>{busy ? 'Generating…' : 'Generate / regenerate notes'}</button>
+                  <button className="primary" disabled={busy || !transcript.trim() || recording || finalizing || hasUnfinalizedAudio || reviewReady || (recordedConsultation && !clinicalReviewConfirmed)} onClick={generateNotesManually}>{busy ? 'Generating…' : 'Generate / regenerate notes'}</button>
                 </div>
               </div>
               {speechError && <div className="speech-error" role="alert"><AlertCircle size={16} />{speechError}</div>}
               <div className="consultation-status">{consultationStatus}</div>
 
+              {recording && symptoms.length > 0 && <div className="panel symptom-live-panel">
+                <div className="section-title-row"><div><h3>Possible symptoms heard so far</h3><p className="muted">These are provisional phrase matches, not diagnoses. Confirm them after stopping.</p></div><span className="pill blue">Live review</span></div>
+                {symptoms.map(item => <div className="heard-item" key={item.id}><b>{item.symptom}</b><small>{item.sourceText}</small><span className="small-note">Speaker: {item.speaker}{item.needsSpeakerReview ? ' · speaker needs review' : ''}</span></div>)}
+              </div>}
+
+              {reviewReady && <div className="panel final-hearing-review">
+                <div className="section-title-row"><div><h3>Did CarePilot hear the clinical details correctly?</h3><p className="muted">Check the exact phrases below against the transcript and audio. Nothing is treated as confirmed until you approve it.</p></div><span className="pill amber">Doctor confirmation needed</span></div>
+                <h4>Patient symptoms heard</h4>
+                {symptoms.length > 0 ? symptoms.map(item => <div className="heard-item" key={item.id}>
+                  <div className="heard-item-head"><b>{item.symptom}</b><span className={`pill ${item.status === 'Confirmed by doctor' ? 'green' : item.status === 'Not heard / dismissed by doctor' ? 'muted' : 'amber'}`}>{item.status}</span></div>
+                  <small>Heard phrase: “{item.sourceText}”</small>
+                  <span className="small-note">Speaker: {item.speaker}{item.needsSpeakerReview ? ' · please check the speaker label below' : ''}</span>
+                  {item.status === 'Needs confirmation' && <div className="actions left-actions"><button className="secondary" onClick={() => confirmSymptom(item.id)}>Yes, heard correctly</button><button className="secondary" onClick={() => dismissSymptom(item.id)}>No, remove this symptom</button></div>}
+                </div>) : <label className="consent-line review-check"><input type="checkbox" checked={noSymptomsReviewed} onChange={event => setNoSymptomsReviewed(event.target.checked)} /> I reviewed the transcript. No symptom phrase was detected, or I have corrected the transcript above.</label>}
+                <h4>Doctor measurements heard</h4>
+                {measurements.length > 0 ? measurements.map(item => <div className="heard-item" key={item.id}>
+                  <div className="heard-item-head"><b>{item.type}: {item.value} {item.unit}</b><span className={`pill ${item.reviewed ? 'green' : 'amber'}`}>{item.reviewed ? 'Confirmed' : 'Needs verification'}</span></div>
+                  <small>Original phrase: “{item.sourceText}”</small>
+                  <span className="small-note">Speaker label: {item.speaker || 'Uncertain'}{item.speakerNeedsReview ? ' · please verify who said this' : ''}</span>
+                  {item.needsReview && <button className="secondary" onClick={() => confirmMeasurement(item.id)}>Confirm this measurement</button>}
+                </div>) : <label className="consent-line review-check"><input type="checkbox" checked={noMeasurementsReviewed} onChange={event => setNoMeasurementsReviewed(event.target.checked)} /> I reviewed the transcript. No doctor measurement was detected, or I have corrected the transcript above.</label>}
+                <div className="safe">Symptoms are documentation prompts only. Measurement values and source phrases must be checked by the doctor. The system does not diagnose or issue medical orders.</div>
+                <button className="primary" disabled={symptoms.some(item => !['Confirmed by doctor', 'Not heard / dismissed by doctor'].includes(item.status)) || (symptoms.length === 0 && !noSymptomsReviewed) || measurements.some(item => item.needsReview) || (measurements.length === 0 && !noMeasurementsReviewed) || busy} onClick={confirmConsultationReview}>
+                  {busy ? 'Preparing clinical note…' : 'Confirm what I heard & generate clinical note'}
+                </button>
+              </div>}
+
               <div className="section-title-row"><h3>{recording ? 'Live consultation transcript' : 'Consultation transcript'}</h3><span className="small-note">Recognized text appears here after each 5-second audio clip is sent to Whisper. Edit the text before approving the note. For speaker labels, edit individual segments below; changing the full text clears the old segment attribution.</span></div>
-              <textarea rows="8" value={transcript} disabled={recording || finalizing || hasUnfinalizedAudio} onChange={event => { const value = event.target.value; setTranscript(value); latestTranscriptRef.current = value; transcriptEditedRef.current = true; setSegments([]); latestSegmentsRef.current = []; setActions([]); setCompletionCandidates([]); handledCompletionRef.current.clear(); setMeasurements([]); latestAnalysisRef.current = null; setAi(''); setAiError(''); setAnalysisSource('The full transcript was edited. Previous speaker labels, measurements, and checklist suggestions were cleared because they no longer map reliably to the edited text.'); setConsultationStatus('Transcript edited. Generate a new clinical note and review the updated content.'); }} placeholder="The recognized consultation transcript will appear here. You can also type or correct it manually." />
+              <textarea rows="8" value={transcript} disabled={recording || finalizing || hasUnfinalizedAudio} onChange={event => { const value = event.target.value; setTranscript(value); latestTranscriptRef.current = value; transcriptEditedRef.current = true; setSegments([]); latestSegmentsRef.current = []; setActions([]); setSymptoms([]); setCompletionCandidates([]); handledCompletionRef.current.clear(); setMeasurements([]); latestAnalysisRef.current = null; setClinicalReviewConfirmed(false); setNoSymptomsReviewed(false); setNoMeasurementsReviewed(false); if (recordedConsultation) { pendingFinalResultRef.current = { text: value, segments: [], analysis: null }; setReviewReady(true); } setAi(''); setAiError(''); setAnalysisSource('The full transcript was edited. Previous speaker labels, measurements, and checklist suggestions were cleared because they no longer map reliably to the edited text.'); setConsultationStatus('Transcript edited. Re-review the updated transcript before generating the clinical note.'); }} placeholder="The recognized consultation transcript will appear here. You can also type or correct it manually." />
 
               {segments.length > 0 && <details className="segment-review">
                 <summary>Edit transcript segments and speaker labels ({segments.length})</summary>
@@ -1098,11 +1305,11 @@ function App() {
             </div>
 
             <div className="panel review-panel">
-              <div className="section-title-row"><div><h3><ClipboardList size={18} /> Clinical action checklist</h3><p className="muted">Suggestions for the doctor only — these are not diagnoses, prescriptions, or automatic orders.</p></div><span className="pill blue">Review required</span></div>
+              <div className="section-title-row"><div><h3><ClipboardList size={18} /> Clinical action checklist</h3><p className="muted">Rule-based prompts refresh after each finalized clip; AI enhancement updates periodically when patient speech is identified. Suggestions are not diagnoses, prescriptions, or automatic orders.</p></div><span className="pill blue">Review required</span></div>
               {analysisSource && <p className="small-note">Suggestion source: {analysisSource}. Suggestions are linked to recognized patient statements.</p>}
               {activeActions.length === 0 && <p className="muted">No checklist suggestions yet. They may appear as more patient speech is transcribed.</p>}
               {activeActions.map(item => <div className={`action-row ${item.status === 'Completed by doctor' ? 'action-done' : ''}`} key={item.key}>
-                <div className="grow"><b>{item.action}</b><small>{item.reason}</small><span className="small-note">{item.status || 'Suggested'}</span></div>
+                <div className="grow"><b>{item.action}</b><small>{item.reason}</small>{item.possibleInvestigations?.length > 0 && <small className="investigation-hint">Possible investigations to consider (not orders): {item.possibleInvestigations.join(' ')}</small>}<span className="small-note">{item.status || 'Suggested'}</span></div>
                 {item.status !== 'Completed by doctor' && <button className="mini-action" onClick={() => confirmAction(item.key)}><Check size={14} /> Mark complete</button>}
                 <button className="iconbtn muted-icon" title="Dismiss suggestion" onClick={() => dismissAction(item.key)}><X size={16} /></button>
               </div>)}
@@ -1139,10 +1346,11 @@ function App() {
             {(ai || aiError) && <div className="ai-result"><h3>Advisory result</h3>{aiError && <p className="speech-error">{aiError}</p>}<pre>{ai}</pre><p className="safe">Not a diagnosis or order. Clinician must independently review.</p></div>}
           </div>}
 
-          {tab === 'Lab & Reports' && <div className="panel"><h2>Hospital lab & reports</h2><p className="muted">Track test requests and make completed reports available to patients.</p>{data.labs.map(lab => <div key={lab.id || lab.test} className="appointment"><FlaskConical /><div className="grow"><b>{lab.test} · {lab.patient}</b><small>{lab.id} · {lab.date}</small>{lab.status === 'Report Ready' && <small>{lab.result}</small>}</div><span className="pill green">{lab.status}</span></div>)}</div>}
+          {tab === 'Lab & Reports' && <LabsWorkspace patients={data.patients} labs={data.labs} onRefresh={load} doctorCanRelease={user?.role === 'doctor'} />}
 
-          {tab === 'Follow-ups' && <div className="panel"><h2>Patient follow-ups</h2><p className="muted">Review due patients and reminder status.</p>{data.followups.map(followup => <div key={followup.id || followup.patient} className="appointment"><Bell /><div className="grow"><b>{followup.patient}</b><small>Due {followup.due} · {followup.channel}</small></div><span className="pill blue">{followup.status}</span><button className="secondary" onClick={() => alert('Reminder queued in prototype. Connect an approved WhatsApp/SMS provider to send real messages.')}>Prepare reminder</button></div>)}</div>}
-          {tab === 'Analytics' && <Analytics />}
+          {tab === 'Follow-ups' && <FollowupsWorkspace patients={data.patients} followups={data.followups} onRefresh={load} />}
+          {tab === 'Analytics' && <Analytics patients={data.patients} onRefresh={load} />}
+          {tab === 'Team & Assistants' && user?.role === 'doctor' && <TeamWorkspace assistants={data.assistants || []} onRefresh={load} />}
         </section>
       </main>
     </div>
@@ -1157,10 +1365,74 @@ function PatientTable({ patients, onSelect }) {
   return <div className="table-wrap"><table><thead><tr><th>Patient</th><th>Patient ID</th><th>Age</th><th>Allergies</th><th /></tr></thead><tbody>{patients.map(patient => <tr key={patient.id} onClick={() => onSelect(patient)}><td><b>{patient.name}</b></td><td>{patient.id}</td><td>{patient.age}</td><td>{patient.allergies}</td><td><ChevronRight size={16} /></td></tr>)}</tbody></table></div>;
 }
 
-function Analytics() {
-  const [totals, setTotals] = useState(null);
-  useEffect(() => { api.get('/analytics').then(response => setTotals(response.data)).catch(error => console.error('Analytics could not be loaded:', error.message)); }, []);
-  return <div className="panel"><h2>Clinic analytics</h2><p className="muted">A simple view of recorded clinic activity.</p><div className="stats"><Stat icon={TrendingUp} label="Total revenue" value={`Rs ${(totals?.revenue || 0).toLocaleString()}`} sub="Demo transactions" /><Stat icon={Users} label="Paid visits" value={totals?.visits || 0} sub="Recorded transactions" /><Stat icon={Activity} label="Average fee" value={`Rs ${totals?.average || 0}`} sub="Per recorded visit" /></div><p className="safe">Demo data only. Forecasting and month-to-month comparisons need a larger real dataset.</p></div>;
+function Analytics({patients=[],onRefresh}) {
+  const [totals,setTotals]=useState(null),[question,setQuestion]=useState('How much revenue did I generate this month compared with last month?'),[answer,setAnswer]=useState(''),[error,setError]=useState(''),[loading,setLoading]=useState(false),[showPayment,setShowPayment]=useState(false);
+  const [payment,setPayment]=useState({patientId:'',amount:'',date:new Date().toISOString().slice(0,10),method:'Cash',notes:''});
+  const refresh=()=>api.get('/analytics').then(r=>setTotals(r.data)).catch(e=>setError(e.response?.data?.error||e.message));
+  useEffect(()=>{refresh();},[]);
+  async function askRevenue(event){event.preventDefault();setLoading(true);setError('');setAnswer('');try{const r=await api.post('/analytics/ask',{question});setAnswer(r.data.answer||'No answer returned.');}catch(e){setError(e.response?.data?.error||e.message);}finally{setLoading(false);}}
+  async function recordPayment(event){event.preventDefault();setError('');const patient=patients.find(p=>p.id===payment.patientId);if(!patient){setError('Select a patient.');return;}try{await api.post('/records/transaction',{id:`T-${Date.now()}`,patientId:patient.id,patient:patient.name,amount:Number(payment.amount),date:payment.date,method:payment.method,notes:payment.notes});setPayment({patientId:'',amount:'',date:new Date().toISOString().slice(0,10),method:'Cash',notes:''});setShowPayment(false);await refresh();await onRefresh?.();}catch(e){setError(e.response?.data?.error||e.message);}}
+  const max=Math.max(1,...(totals?.months||[]).map(x=>x.revenue));
+  return <div className="panel"><div className="panel-head"><div><h2>Clinic revenue & analytics</h2><p className="muted">Recorded consultation charges and payments for this doctor's independent clinic.</p></div><button className="primary" onClick={()=>setShowPayment(!showPayment)}><Plus size={16}/>Record payment</button></div>
+    {showPayment&&<form className="feature-card form-grid" onSubmit={recordPayment}><h3>Record consultation payment</h3><label>Patient<select required value={payment.patientId} onChange={e=>setPayment({...payment,patientId:e.target.value})}><option value="">Select patient</option>{patients.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label><label>Amount (Rs)<input required min="1" type="number" value={payment.amount} onChange={e=>setPayment({...payment,amount:e.target.value})}/></label><label>Date<input required type="date" value={payment.date} onChange={e=>setPayment({...payment,date:e.target.value})}/></label><label>Payment method<select value={payment.method} onChange={e=>setPayment({...payment,method:e.target.value})}><option>Cash</option><option>Card</option><option>Bank transfer</option><option>Mobile wallet</option></select></label><label className="wide-field">Notes<input value={payment.notes} onChange={e=>setPayment({...payment,notes:e.target.value})}/></label><div className="actions wide-field"><button className="primary">Save payment</button></div></form>}
+    <div className="stats"><Stat icon={TrendingUp} label="Total revenue" value={`Rs ${(totals?.revenue||0).toLocaleString()}`} sub="Recorded transactions"/><Stat icon={Users} label="Paid visits" value={totals?.visits||0} sub="Recorded transactions"/><Stat icon={Activity} label="Average fee" value={`Rs ${(totals?.average||0).toLocaleString()}`} sub="Per recorded visit"/></div>
+    <div className="feature-card"><h3>Month-to-month revenue</h3><div className="month-compare"><div><small>This month</small><b>Rs ${(totals?.currentMonth?.revenue||0).toLocaleString()}</b></div><div><small>Last month</small><b>Rs ${(totals?.previousMonth?.revenue||0).toLocaleString()}</b></div><span className="pill blue">{totals?.changePercent==null?'No baseline':`${totals.changePercent>=0?'+':''}${totals.changePercent}%`}</span></div><div className="revenue-bars">{(totals?.months||[]).map(item=><div className="revenue-bar-col" key={item.month}><div className="revenue-bar-value">{Math.round(item.revenue).toLocaleString()}</div><div className="revenue-bar-track"><div className="revenue-bar-fill" style={{height:`${Math.max(3,(item.revenue/max)*100)}%`}}/></div><small>{item.month}</small></div>)}</div></div>
+    <form className="feature-card" onSubmit={askRevenue}><h3>Ask your clinic revenue assistant</h3><label>Your question<input value={question} onChange={e=>setQuestion(e.target.value)} placeholder="e.g. Compare this month with last month"/></label><button className="primary" disabled={loading||!question.trim()}>{loading?'Analyzing records…':'Ask revenue question'}</button>{answer&&<p className="feature-answer">{answer}</p>}</form>
+    {error&&<div className="speech-error">{error}</div>}<p className="safe">AI answers use recorded transaction totals only. Check the underlying transactions before making financial decisions.</p>
+  </div>;
 }
+
+function PatientsWorkspace({ patients, onRefresh, onSelect }) {
+  const [open, setOpen] = useState(false), [saving, setSaving] = useState(false), [error, setError] = useState('');
+  const [form, setForm] = useState({name:'',age:'',phone:'',email:'',gender:'Not stated',allergies:'Not stated',history:'',currentMedications:'',portalPassword:'',communicationConsent:false});
+  const set = (key,value) => setForm(old=>({...old,[key]:value}));
+  async function submit(event){event.preventDefault();setSaving(true);setError('');try{const result=await api.post('/patients',form);setForm({name:'',age:'',phone:'',email:'',gender:'Not stated',allergies:'Not stated',history:'',currentMedications:'',portalPassword:'',communicationConsent:false});setOpen(false);await onRefresh();alert(result.data.portalAccountCreated?'Patient added and portal login created. Share the temporary login securely with the patient.':'Patient added. Add an email and portal password to create portal access.');}catch(err){setError(err.response?.data?.error||err.message);}finally{setSaving(false);}}
+  return <div className="panel"><div className="panel-head"><div><h2>Patient intake & records</h2><p className="muted">Create a patient file for this doctor's independent clinic.</p></div><button className="primary" onClick={()=>setOpen(!open)}><Plus size={16}/>{open?'Close intake':'Register patient'}</button></div>
+    {open && <form className="feature-card form-grid" onSubmit={submit}><h3>New patient intake</h3><label>Full name<input required value={form.name} onChange={e=>set('name',e.target.value)}/></label><label>Age<input type="number" min="0" max="120" value={form.age} onChange={e=>set('age',e.target.value)}/></label><label>Phone<input value={form.phone} onChange={e=>set('phone',e.target.value)}/></label><label>Email for patient portal<input type="email" value={form.email} onChange={e=>set('email',e.target.value)}/></label><label>Gender<select value={form.gender} onChange={e=>set('gender',e.target.value)}><option>Not stated</option><option>Female</option><option>Male</option><option>Other</option></select></label><label>Allergies<input value={form.allergies} onChange={e=>set('allergies',e.target.value)}/></label><label className="wide-field">Previous medical history<textarea rows="2" value={form.history} onChange={e=>set('history',e.target.value)}/></label><label className="wide-field">Current medications<textarea rows="2" value={form.currentMedications} onChange={e=>set('currentMedications',e.target.value)}/></label><label>Portal password (8+ characters)<input type="password" minLength="8" value={form.portalPassword} onChange={e=>set('portalPassword',e.target.value)} placeholder="Optional — create patient login"/></label><label className="consent-line"><input type="checkbox" checked={form.communicationConsent} onChange={e=>set('communicationConsent',e.target.checked)}/> Patient consents to clinic follow-up messages</label>{error&&<div className="speech-error wide-field">{error}</div>}<div className="actions wide-field"><button className="primary" disabled={saving}>{saving?'Saving…':'Save patient'}</button></div></form>}
+    <div className="search"><Search/><span>{patients.length} patient record(s)</span></div><PatientTable patients={patients} onSelect={onSelect}/>
+  </div>;
+}
+
+function AppointmentsWorkspace({patients,appointments,onRefresh}) {
+  const [open,setOpen]=useState(false),[error,setError]=useState(''),[forecast,setForecast]=useState(null),[forecastError,setForecastError]=useState(''),[loadingForecast,setLoadingForecast]=useState(false);
+  const [form,setForm]=useState({patientId:'',date:new Date().toISOString().slice(0,10),time:'09:00',reason:''});
+  const [location,setLocation]=useState({lat:'',lon:''});
+  async function submit(e){e.preventDefault();setError('');try{await api.post('/appointments',form);setOpen(false);setForm(old=>({...old,reason:''}));await onRefresh();}catch(err){setError(err.response?.data?.error||err.message);}}
+  async function getForecast(){setLoadingForecast(true);setForecastError('');try{const params=new URLSearchParams();if(location.lat&&location.lon){params.set('lat',location.lat);params.set('lon',location.lon);}const response=await api.get(`/forecast?${params.toString()}`);setForecast(response.data);}catch(err){setForecastError(err.response?.data?.error||err.message);}finally{setLoadingForecast(false);}}
+  async function updateStatus(item,status){try{await api.put(`/records/appointment/${encodeURIComponent(item.id)}`,{status});await onRefresh();}catch(err){setError(err.response?.data?.error||err.message);}}
+  return <div className="panel"><div className="panel-head"><div><h2>Appointment scheduling</h2><p className="muted">Book and manage appointments for this doctor's clinic.</p></div><button className="primary" onClick={()=>setOpen(!open)}><Plus size={16}/>New appointment</button></div>
+    {open&&<form className="feature-card form-grid" onSubmit={submit}><h3>Book appointment</h3><label>Patient<select required value={form.patientId} onChange={e=>setForm({...form,patientId:e.target.value})}><option value="">Select patient</option>{patients.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label><label>Date<input required type="date" value={form.date} onChange={e=>setForm({...form,date:e.target.value})}/></label><label>Time<input required type="time" value={form.time} onChange={e=>setForm({...form,time:e.target.value})}/></label><label>Reason for visit<input required value={form.reason} onChange={e=>setForm({...form,reason:e.target.value})}/></label>{error&&<div className="speech-error wide-field">{error}</div>}<div className="actions wide-field"><button className="primary">Save appointment</button></div></form>}
+    <div className="feature-card"><h3>AI appointment demand planning</h3><p className="muted">Uses this clinic's recent appointment history and, when coordinates are entered, a public weather forecast.</p><div className="form-grid"><label>Clinic latitude<input value={location.lat} onChange={e=>setLocation({...location,lat:e.target.value})} placeholder="e.g. 24.86"/></label><label>Clinic longitude<input value={location.lon} onChange={e=>setLocation({...location,lon:e.target.value})} placeholder="e.g. 67.00"/></label></div><button className="secondary" onClick={getForecast} disabled={loadingForecast}>{loadingForecast?'Analyzing…':'Generate demand outlook'}</button>{forecastError&&<div className="speech-error">{forecastError}</div>}{forecast&&<div className="forecast-output"><b>Next-day planning estimate: {forecast.baselineNextDay} appointments</b><small>Based on {forecast.sampleAppointments} recorded appointments · {forecast.weekday}</small><p>{forecast.weatherSignal}</p>{forecast.weather&&<small>Forecast minimum temperatures: {forecast.weather.min?.join(', ')}°C · Rain probabilities: {forecast.weather.rainProbability?.join(', ')}%</small>}<small>{forecast.limitations}</small></div>}</div>
+    <h3>Scheduled appointments</h3>{appointments.map(item=><div className="appointment" key={item.id}><div className="time">{item.time}</div><div className="grow"><b>{item.patient}</b><small>{item.reason} · {item.date}</small></div><select className="status-select" value={item.status} onChange={e=>updateStatus(item,e.target.value)}><option>Upcoming</option><option>Confirmed</option><option>Completed</option><option>Cancelled</option><option>No-show</option></select></div>)}
+  </div>;
+}
+
+function LabsWorkspace({patients,labs,onRefresh,doctorCanRelease}) {
+  const [open,setOpen]=useState(false),[form,setForm]=useState({patientId:'',test:'Complete Blood Count',priority:'Routine',clinicalReason:''}),[error,setError]=useState('');
+  async function submit(e){e.preventDefault();setError('');try{await api.post('/labs',form);setOpen(false);await onRefresh();}catch(err){setError(err.response?.data?.error||err.message);}}
+  async function update(item,changes){try{await api.put(`/records/lab/${encodeURIComponent(item.id)}`,changes);await onRefresh();}catch(err){setError(err.response?.data?.error||err.message);}}
+  return <div className="panel"><div className="panel-head"><div><h2>Lab & hospital resource coordination</h2><p className="muted">Create investigation requests and track samples and report readiness.</p></div><button className="primary" onClick={()=>setOpen(!open)}><Plus size={16}/>Request test</button></div>
+    <div className="integration-note">Hospital LIS / radiology connection: local coordination mode. A real hospital connection needs that hospital's approved API, credentials and test catalogue.</div>
+    {open&&<form className="feature-card form-grid" onSubmit={submit}><h3>New laboratory request</h3><label>Patient<select required value={form.patientId} onChange={e=>setForm({...form,patientId:e.target.value})}><option value="">Select patient</option>{patients.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label><label>Investigation<select value={form.test} onChange={e=>setForm({...form,test:e.target.value})}>{['Complete Blood Count','Blood Glucose','Liver Function Tests','Renal Function Tests','Urine Routine Examination','Chest X-ray','ECG','Other / specialist investigation'].map(x=><option key={x}>{x}</option>)}</select></label><label>Priority<select value={form.priority} onChange={e=>setForm({...form,priority:e.target.value})}><option>Routine</option><option>Urgent</option></select></label><label>Clinical reason<input value={form.clinicalReason} onChange={e=>setForm({...form,clinicalReason:e.target.value})}/></label>{error&&<div className="speech-error wide-field">{error}</div>}<div className="actions wide-field"><button className="primary">Create request</button></div></form>}
+    {labs.map(item=><LabRequestCard key={item.id} item={item} onUpdate={update} doctorCanRelease={doctorCanRelease}/>) }
+    {labs.length===0&&<p className="muted">No laboratory requests yet.</p>}
+  </div>;
+}
+function LabRequestCard({item,onUpdate,doctorCanRelease}){const [result,setResult]=useState(item.result||'');return <div className="feature-card"><div className="panel-head"><div><b>{item.test} · {item.patient}</b><small className="muted">{item.id} · {item.date} · {item.priority||'Routine'}</small></div><span className="pill blue">{item.status}</span></div><p className="muted">{item.clinicalReason||'No reason supplied.'}</p><label>Report result / external report summary<textarea rows="2" value={result} onChange={e=>setResult(e.target.value)} placeholder="Enter report text or result reference after the lab returns it."/></label><div className="actions"><button className="secondary" onClick={()=>onUpdate(item,{result,status:'Processing'})}>Save / mark processing</button>{doctorCanRelease&&<button className="primary" onClick={()=>onUpdate(item,{result,status:'Report Ready',resultReadyAt:new Date().toISOString()})} disabled={!result.trim()}>Doctor review & release report</button>}</div>{!doctorCanRelease&&<small className="muted">Only the doctor can release a completed result to the patient portal.</small>}</div>}
+
+function FollowupsWorkspace({patients,followups,onRefresh}) {
+ const [open,setOpen]=useState(false),[form,setForm]=useState({patientId:'',due:new Date().toISOString().slice(0,10),channel:'WhatsApp',message:''}),[error,setError]=useState(''),[busyId,setBusyId]=useState('');
+ async function submit(e){e.preventDefault();setError('');try{await api.post('/followups',form);setOpen(false);await onRefresh();}catch(err){setError(err.response?.data?.error||err.message);}}
+ async function send(item){setBusyId(item.id);setError('');try{const response=await api.post(`/followups/${encodeURIComponent(item.id)}/send`);await onRefresh();if(!response.data.delivery.sent)alert(response.data.delivery.detail);}catch(err){setError(err.response?.data?.error||err.message);}finally{setBusyId('');}}
+ return <div className="panel"><div className="panel-head"><div><h2>Follow-up & patient messaging</h2><p className="muted">Schedule due-date reminders; outbound delivery requires patient opt-in and provider credentials.</p></div><button className="primary" onClick={()=>setOpen(!open)}><Plus size={16}/>Schedule follow-up</button></div>
+  <div className="integration-note">Automatic dispatch is disabled by default. Configure an approved WhatsApp Cloud API, Twilio SMS or SMTP account and enable AUTO_FOLLOWUP_ENABLED only after testing consent and message templates.</div>
+  {open&&<form className="feature-card form-grid" onSubmit={submit}><h3>Schedule patient follow-up</h3><label>Patient<select required value={form.patientId} onChange={e=>setForm({...form,patientId:e.target.value})}><option value="">Select patient</option>{patients.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label><label>Due date<input type="date" required value={form.due} onChange={e=>setForm({...form,due:e.target.value})}/></label><label>Channel<select value={form.channel} onChange={e=>setForm({...form,channel:e.target.value})}><option>WhatsApp</option><option>SMS</option><option>Email</option></select></label><label className="wide-field">Message<textarea rows="2" value={form.message} onChange={e=>setForm({...form,message:e.target.value})} placeholder="Leave blank to use the default reminder."/></label>{error&&<div className="speech-error wide-field">{error}</div>}<div className="actions wide-field"><button className="primary">Save follow-up</button></div></form>}
+  {followups.map(item=><div className="appointment" key={item.id}><Bell/><div className="grow"><b>{item.patient}</b><small>Due {item.due} · {item.channel} · {item.status}</small></div><button className="secondary" onClick={()=>send(item)} disabled={busyId===item.id}>{busyId===item.id?'Sending…':'Send reminder'}</button></div>)}{followups.length===0&&<p className="muted">No follow-ups scheduled.</p>}{error&&<div className="speech-error">{error}</div>}
+ </div>;
+}
+
+function TeamWorkspace({assistants,onRefresh}){const [form,setForm]=useState({name:'',email:'',password:''}),[open,setOpen]=useState(false),[error,setError]=useState('');async function submit(e){e.preventDefault();setError('');try{await api.post('/team/assistants',form);setForm({name:'',email:'',password:''});setOpen(false);await onRefresh();}catch(err){setError(err.response?.data?.error||err.message);}}return <div className="panel"><div className="panel-head"><div><h2>Doctor's assistants</h2><p className="muted">Each assistant account is linked to this doctor's clinic and data.</p></div><button className="primary" onClick={()=>setOpen(!open)}><Plus size={16}/>Add assistant</button></div>{open&&<form className="feature-card form-grid" onSubmit={submit}><label>Name<input required value={form.name} onChange={e=>setForm({...form,name:e.target.value})}/></label><label>Email<input required type="email" value={form.email} onChange={e=>setForm({...form,email:e.target.value})}/></label><label>Temporary password<input required minLength="8" type="password" value={form.password} onChange={e=>setForm({...form,password:e.target.value})}/></label>{error&&<div className="speech-error wide-field">{error}</div>}<button className="primary">Create assistant account</button></form>}{assistants.map(a=><div className="appointment" key={a.email}><UserRound/><div className="grow"><b>{a.name}</b><small>{a.email} · Dedicated clinic: {a.doctorId}</small></div><span className="pill green">Assistant</span></div>)}{assistants.length===0&&<p className="muted">No assistant accounts yet.</p>}</div>}
+
+function PatientPortal({user,onLogout}){const [data,setData]=useState(null),[error,setError]=useState('');useEffect(()=>{api.get('/patient/portal').then(r=>setData(r.data)).catch(e=>setError(e.response?.data?.error||e.message));},[]);return <div className="patient-portal"><header className="portal-header"><div className="brand"><HeartPulse/> CarePilot <span>AI</span></div><div><b>{user.name}</b><small>Patient portal</small></div><button className="secondary" onClick={onLogout}>Sign out</button></header><main className="portal-main"><h1>Your health portal</h1><p className="muted">View your clinic appointments, approved notes and released reports.</p>{error&&<div className="speech-error">{error}</div>}{!data&& !error&&<p>Loading your private records…</p>}{data&&<><div className="feature-card"><h2>{data.patient.name}</h2><p>Patient ID: {data.patient.id} · Allergies: {data.patient.allergies||'Not stated'}</p></div><div className="portal-grid"><section className="feature-card"><h3>Appointments</h3>{data.appointments.map(a=><p key={a.id}>{a.date} · {a.time} — {a.reason} ({a.status})</p>)}{!data.appointments.length&&<small>No appointments listed.</small>}</section><section className="feature-card"><h3>Laboratory reports</h3>{data.reports.map(r=><div key={r.id}><b>{r.test}</b><p>{r.result}</p></div>)}{!data.reports.length&&<small>No released reports yet.</small>}</section><section className="feature-card"><h3>Doctor-approved notes</h3>{data.notes.map(n=><div key={n.id}><b>{n.patient}</b><p className="portal-note">{n.content}</p></div>)}{!data.notes.length&&<small>No approved notes shared yet.</small>}</section><section className="feature-card"><h3>Follow-ups</h3>{data.followups.map(f=><p key={f.id}>{f.due} · {f.status}</p>)}{!data.followups.length&&<small>No follow-ups currently listed.</small>}</section></div></>}</main></div>}
 
 createRoot(document.getElementById('root')).render(<App />);

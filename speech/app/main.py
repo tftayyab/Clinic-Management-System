@@ -377,7 +377,12 @@ async def enroll_doctor_voice(
 
 
 @app.post("/api/transcribe", dependencies=[Depends(require_internal_access)])
-async def transcribe(audio: UploadFile = File(...), final: bool = Form(False), x_carepilot_doctor_id: str = Header(default='')):
+async def transcribe(
+    audio: UploadFile = File(...),
+    final: bool = Form(False),
+    language: Optional[str] = Form(default="ur"),
+    x_carepilot_doctor_id: str = Header(default=''),
+):
     if whisper_model is None:
         detail = "Speech model is not ready."
         if whisper_model_error:
@@ -389,8 +394,12 @@ async def transcribe(audio: UploadFile = File(...), final: bool = Form(False), x
     try:
         temp_dir, normalized, samples, duration = normalize_audio(data, audio.filename or "recording.webm", audio.content_type)
         enrollment_file = embedding_file_for(x_carepilot_doctor_id)
+        requested_language = (language or "auto").strip().lower()
+        language_code = None if requested_language in ("", "auto", "detect") else requested_language
+        if language_code not in (None, "ur", "en"):
+            raise HTTPException(status_code=400, detail="Unsupported transcription language. Choose Urdu, English, or Auto-detect.")
         segments_iter, info = whisper_model.transcribe(
-            str(normalized), language=None, task="transcribe",
+            str(normalized), language=language_code, task="transcribe",
             beam_size=5 if final else 3,
             vad_filter=True,
             condition_on_previous_text=True,

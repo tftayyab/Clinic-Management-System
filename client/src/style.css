@@ -95,3 +95,56 @@
 .waveform-footer{display:flex;justify-content:space-between;gap:10px;color:#8a9a96;font-size:10px;line-height:1.45}
 @keyframes wavepulse{50%{box-shadow:0 0 0 7px #dff4eb66;opacity:.75}}
 @media(max-width:650px){.waveform-heading{flex-wrap:wrap}.waveform-heading b{font-size:9px}.waveform-signal{font-size:9px}.waveform-footer{flex-direction:column;gap:2px}}
+
+/* Multilingual clinical extraction and explicit doctor confirmation review. */
+.language-help{display:block;margin:-4px 0 12px;color:#71827e;line-height:1.5}
+.symptom-live-panel,.final-hearing-review{margin:14px 0;border:1px solid #dcebe6;background:#fbfefd}
+.final-hearing-review{border-color:#e8d9b4;background:linear-gradient(180deg,#fffefa,#fff)}
+.final-hearing-review h4{margin:16px 0 8px;color:#36524c;font-size:13px}
+.heard-item{display:flex;flex-direction:column;gap:5px;padding:11px 0;border-top:1px solid #e9efed}
+.heard-item:first-of-type{border-top:0}
+.heard-item small{color:#536762;line-height:1.55;white-space:normal;overflow-wrap:anywhere}
+.heard-item-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.review-check{display:flex;align-items:flex-start;gap:9px;margin:10px 0;padding:12px;border:1px solid #e3ebe8;border-radius:9px;background:#fff;line-height:1.5}
+.review-check input{margin-top:3px;flex:none}
+.final-hearing-review>.primary{margin-top:16px;width:100%;justify-content:center}
+.final-hearing-review .actions{margin-top:6px}
+@media(max-width:640px){.heard-item-head{align-items:flex-start}.final-hearing-review>.primary{white-space:normal;line-height:1.35}}
+
+/* Clinic workflows: intake, scheduling, resource coordination, messaging and portals. */
+.feature-card{margin:14px 0;padding:15px;border:1px solid #e6edef;border-radius:11px;background:#fbfdfd}
+.feature-card h3{margin:0 0 10px;color:#294650;font:700 14px Manrope}
+.form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.form-grid>h3,.form-grid>.wide-field{grid-column:1/-1}
+.form-grid label{display:flex;flex-direction:column;gap:6px;color:#5b7078;font-size:11px;font-weight:700}
+.form-grid label.consent-line{flex-direction:row;align-items:flex-start;font-weight:500}
+.form-grid input,.form-grid select,.form-grid textarea{width:100%;margin:0}
+.form-grid .actions{margin-top:2px}
+.integration-note{padding:11px 12px;border-radius:8px;background:#fff8e9;border:1px solid #f1e2bd;color:#826627;font-size:11px;line-height:1.55;margin:12px 0}
+.forecast-output{margin-top:12px;padding:12px;border-radius:8px;background:#f3faf7;border:1px solid #dceee5;color:#35584e;font-size:12px}
+.forecast-output small{display:block;color:#72877f;line-height:1.5;margin-top:6px}
+.status-select{width:auto;max-width:150px;padding:7px 9px;font-size:11px}
+.month-compare{display:flex;align-items:center;gap:24px;flex-wrap:wrap}
+.month-compare>div{display:flex;flex-direction:column;gap:4px}
+.month-compare small{font-size:10px;color:#87969d}
+.month-compare b{font:800 19px Manrope;color:#244d43}
+.revenue-bars{display:flex;align-items:stretch;gap:10px;overflow-x:auto;min-height:155px;padding:15px 2px 0}
+.revenue-bar-col{min-width:55px;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:6px}
+.revenue-bar-value{font-size:9px;color:#84949a}
+.revenue-bar-track{height:95px;width:25px;border-radius:6px;background:#edf3f1;display:flex;align-items:flex-end;overflow:hidden}
+.revenue-bar-fill{width:100%;min-height:3px;border-radius:6px;background:linear-gradient(180deg,#36b99a,#14765f)}
+.revenue-bar-col>small{font-size:9px;color:#84949a;white-space:nowrap}
+.feature-answer{padding:11px;background:#f2faf6;border-radius:8px;color:#355b4c;font-size:12px;line-height:1.6}
+.portal-header{height:auto;min-height:72px;padding:14px 5vw;display:flex;align-items:center;gap:20px;background:#fff;border-bottom:1px solid #e7eeee}
+.portal-header>div:nth-child(2){margin-left:auto;display:flex;flex-direction:column;gap:3px;font-size:12px}
+.portal-header>div:nth-child(2) small{color:#87969d}
+.portal-main{max-width:1100px;margin:0 auto;padding:32px 22px}
+.portal-main h1{font:800 25px Manrope;color:#244b43}
+.portal-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.portal-note{white-space:pre-wrap;font-size:11px;line-height:1.55;max-height:260px;overflow:auto}
+@media(max-width:700px){.form-grid,.portal-grid{grid-template-columns:1fr}.form-grid>h3,.form-grid>.wide-field{grid-column:1}.portal-header{padding:12px}.portal-main{padding:22px 13px}.month-compare{gap:15px}.status-select{max-width:125px}}
+
+/* Independent doctor workspace onboarding */
+.doctor-signup-form { display: grid; gap: 9px; }
+.doctor-signup-form label { margin-top: 3px; }
+.signup-link { width: 100%; margin-top: 15px; text-align: center; }
