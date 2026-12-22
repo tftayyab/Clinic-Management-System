@@ -179,3 +179,145 @@
 .document-row .pill{align-self:flex-start;white-space:nowrap}
 .portal-upload{margin-top:18px}
 @media(prefers-reduced-motion:reduce){.spin,.ai-progress span{animation:none}}
+
+
+/* CarePilot workspace polish: fixed navigation rail, focused scribe canvas, and dedicated feature pages. */
+.app{min-height:100vh;align-items:stretch}
+.sidebar{position:sticky;top:0;height:100vh;max-height:100vh;min-height:0;overflow:hidden;display:flex;flex-direction:column;padding:20px 14px 14px}
+.sidebar>.brand{flex:0 0 auto;padding-bottom:20px}
+.sidebar>.clinic{flex:0 0 auto}
+.sidebar>.nav{flex:0 0 auto;min-height:40px;padding:10px 11px;margin:1px 0;font-size:12px}
+.sidebar>.side-bottom{flex:0 0 auto;margin-top:auto;padding-top:13px;background:#102d36}
+main{min-height:100vh;min-width:0;display:flex;flex-direction:column}
+main>header{flex:0 0 76px}
+.content{width:100%;max-width:none;min-height:calc(100vh - 76px);padding:25px clamp(18px,2.5vw,38px) 34px}
+.page-intro{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;margin:3px 0 20px}
+.page-intro h1{font:800 26px Manrope;margin:5px 0 3px;color:#203b45}
+.page-intro>.primary,.page-intro>.secondary{flex:0 0 auto}
+.filter-pills{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.filter-pill{border:1px solid #e4ebed;background:#f8fbfb;border-radius:30px;padding:7px 11px;color:#687b83;font-size:11px;cursor:pointer}
+.filter-pill.active{background:#e7f7f1;border-color:#c7e9dc;color:#14765f;font-weight:800}
+.empty-state{padding:18px;text-align:center;color:#8a9aa0;font-size:12px}
+.ops-row{display:flex;align-items:center;justify-content:space-between;padding:12px 0;border-top:1px solid #edf1f2;font-size:12px;color:#637680}
+.ops-row b{color:#274c43;font-size:15px}
+
+/* AI Scribe is a fixed-height workstation on desktop: transcript and clinical review scroll independently. */
+.content:has(.scribe-layout){height:calc(100vh - 76px);min-height:0;overflow:hidden;padding-top:16px;padding-bottom:14px}
+.scribe-layout{height:100%;min-height:0;display:grid;grid-template-columns:minmax(0,1.16fr) minmax(330px,.84fr);gap:14px;overflow:hidden;align-items:stretch}
+.scribe-main,.scribe-side{min-width:0;min-height:0;height:100%;overflow:auto;overscroll-behavior:contain;padding:0 3px 10px 0;scrollbar-width:thin;scrollbar-color:#cbd9d7 transparent}
+.scribe-main>.panel,.scribe-side>.panel{margin-bottom:12px}
+.scribe-main>.panel{padding:17px}
+.scribe-side .panel{padding:15px}
+.scribe-side .section-title-row{align-items:flex-start}
+.scribe-side .section-title-row h3{font-size:14px;display:flex;align-items:center;gap:7px}
+.scribe-voice-state{display:flex;align-items:center;gap:9px;flex-wrap:wrap;background:#f5faf8;border:1px solid #e2eeea;border-radius:9px;padding:9px 11px;margin:10px 0 14px}
+.scribe-voice-state .small-note{flex:1;min-width:170px}
+.scribe-voice-state .link{font-size:11px}
+.scribe-controls{padding:12px;border:1px solid #e4eeeb;background:#fbfdfc;border-radius:10px;margin:12px 0}
+.scribe-controls .actions{justify-content:flex-start;gap:8px}
+.scribe-controls .actions button{padding:9px 11px;font-size:11px}
+.scribe-main textarea[rows="8"]{min-height:190px;max-height:34vh;overflow:auto}
+.scribe-main .section-title-row{align-items:flex-start;margin:14px 0 9px}
+.scribe-main .section-title-row .small-note{max-width:65%;text-align:right}
+.scribe-side .ai-working{margin:9px 0}
+.scribe-side .measurement-grid{grid-template-columns:1fr}
+.scribe-side .action-row{align-items:flex-start}
+.scribe-layout .panel{box-shadow:0 2px 12px #183b3205}
+.continue-consent{margin-top:12px}
+.continue-consultation{width:100%;justify-content:center;margin-top:8px}
+@media(max-width:1080px){.scribe-layout{grid-template-columns:minmax(0,1fr) minmax(300px,.8fr)}.scribe-main .panel-head{gap:8px;align-items:flex-start}.scribe-main .panel-head h2{font-size:18px}}
+@media(max-width:900px){.sidebar{width:218px}.scribe-layout{grid-template-columns:1fr;height:auto;overflow:visible}.content:has(.scribe-layout){height:auto;min-height:calc(100vh - 76px);overflow:visible}.scribe-main,.scribe-side{height:auto;overflow:visible}.scribe-main .section-title-row .small-note{max-width:100%;text-align:left}}
+
+/* Dedicated payment, demand, setup, analytics, and assistant-profile surfaces. */
+.analytics-page,.payments-page,.setup-page,.team-page,.labs-page,.copilot-page{max-width:1500px;margin:0 auto}
+.analytics-stats{margin-top:18px}
+.analytics-grid{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(260px,.8fr);gap:15px}
+.analytics-chart{min-width:0;overflow:hidden}
+.analytics-period{display:flex;flex-direction:column;gap:13px;justify-content:center}
+.period-metric{display:flex;flex-direction:column;gap:4px;padding:14px;background:#f7faf9;border-radius:10px}
+.period-metric small{color:#87979d;font-size:11px}
+.period-metric b{font:800 21px Manrope;color:#214b40}
+.payments-page>.stats,.setup-page>.stats,.team-page>.stats{margin-top:16px}
+.payment-proof-row{display:flex;align-items:center;gap:12px;padding:13px 0;border-top:1px solid #edf1f2;min-width:0;font-size:12px}
+.payment-proof-row .grow{min-width:100px}
+.payment-proof-row .grow small{display:block;color:#8b9aa1;margin-top:4px;line-height:1.45;overflow-wrap:anywhere}
+.payment-proof-icon{width:36px;height:36px;border-radius:10px;background:#eaf7f2;color:#17856d;display:grid;place-items:center;flex:0 0 auto}
+.setup-page form>.panel{margin-bottom:14px}
+.setup-page .working-day-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+.setup-page .working-day-grid label{margin:0;padding:8px;border:1px solid #e5ecec;border-radius:8px;display:flex;align-items:center;gap:7px;font-size:11px}
+.setup-page .working-day-grid input{width:auto}
+.integration-section{border-top:1px solid #edf1f2;padding-top:14px;margin-top:14px}
+.integration-section h3{margin:0 0 6px;font:700 15px Manrope;color:#2b4851}
+.integration-section .muted{margin-bottom:12px}
+.integration-status{display:inline-flex;align-items:center;gap:6px;padding:6px 9px;border-radius:30px;background:#f1f6f5;color:#647a78;font-size:10px;font-weight:700}
+.forecast-output{display:grid;gap:9px}
+.forecast-stat-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.forecast-stat-grid>div{background:#fff;padding:11px;border:1px solid #e5eeea;border-radius:8px}
+.forecast-stat-grid small{display:block;color:#7f928c;font-size:10px}
+.forecast-stat-grid b{display:block;color:#205d4c;font:800 18px Manrope;margin-top:5px}
+.team-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px;margin:14px 0}
+.assistant-card{display:flex;flex-direction:column;align-items:flex-start;text-align:left;gap:7px;min-width:0;padding:16px;border:1px solid #e5ecee;border-radius:12px;background:#fff;cursor:pointer;transition:transform .15s,border-color .15s,box-shadow .15s}
+.assistant-card:hover,.assistant-card.selected{border-color:#9dd9c6;box-shadow:0 8px 22px #164b3b0d;transform:translateY(-1px)}
+.assistant-avatar{width:42px;height:42px;border-radius:13px;display:grid;place-items:center;background:#e3f6ef;color:#14765f;font-weight:800;font-size:17px}
+.assistant-card small{font-size:10px;color:#83949b;overflow-wrap:anywhere}
+.assistant-card .link{font-size:11px;margin-top:3px}
+.assistant-bars{display:flex;align-items:flex-end;gap:clamp(8px,2vw,22px);overflow-x:auto;min-height:190px;padding:18px 10px 4px;border-radius:10px;background:#f8fbfa}
+.assistant-bar{min-width:45px;display:flex;flex-direction:column;align-items:center;gap:6px;font-size:10px;color:#7d9094}
+.assistant-bar-stack{height:125px;width:23px;display:flex;align-items:flex-end;gap:2px;border-radius:5px;background:#edf3f1;overflow:hidden}
+.assistant-bar-stack span{flex:1;min-height:2px;border-radius:3px 3px 0 0;background:#21a184}
+.assistant-bar-stack span:nth-child(2){background:#75c7b0}.assistant-bar-stack span:nth-child(3){background:#a7b8e3}
+.assistant-bar b{color:#45605b}
+.copilot-chat{max-width:1050px;margin:0 auto;padding:20px}
+.copilot-welcome{text-align:center;padding:12px 12px 20px}
+.copilot-welcome .ai-icon{margin:0 auto 12px}
+.copilot-welcome h2{font-size:21px}
+.starter-prompts{display:flex;justify-content:center;gap:8px;flex-wrap:wrap;margin-top:14px}
+.starter-prompts button{font-size:10px;padding:8px 10px}
+.copilot-messages{display:grid;gap:10px;max-height:45vh;overflow:auto;padding:7px 2px}
+.copilot-message{max-width:88%;padding:12px 14px;border-radius:12px;background:#f3f7f6;color:#3c5358;font-size:12px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere}
+.copilot-message.you{margin-left:auto;background:#e7f6f0}
+.copilot-message b{font-size:10px;color:#14765f}
+.copilot-message p{margin:5px 0 0}
+.copilot-message small{display:block;color:#8b9c9d;margin-top:7px}
+.copilot-input{display:grid;grid-template-columns:1fr auto;align-items:end;gap:10px;border-top:1px solid #e9efee;padding-top:14px;margin-top:8px}
+.copilot-input textarea{min-height:54px;max-height:140px}
+.copilot-input .primary{min-height:44px}
+
+/* Patient portal as a true separate workspace with its own navigation rail. */
+.patient-shell{min-height:100vh;background:#f3f7f8}
+.portal-header{position:sticky;top:0;z-index:4;box-shadow:0 3px 15px #1f465007}
+.patient-portal-layout{display:grid;grid-template-columns:235px minmax(0,1fr);min-height:calc(100vh - 72px);max-width:1600px;margin:0 auto}
+.patient-nav{position:sticky;top:72px;height:calc(100vh - 72px);padding:23px 14px;background:#fff;border-right:1px solid #e7edef;display:flex;flex-direction:column;gap:5px}
+.patient-nav-title{font-size:9px;letter-spacing:1.6px;font-weight:800;color:#9aa9ad;padding:0 10px 13px}
+.patient-nav-item{border:0;background:transparent;border-radius:8px;text-align:left;padding:11px 12px;color:#62767c;font-size:12px;cursor:pointer}
+.patient-nav-item:hover,.patient-nav-item.active{background:#eaf7f2;color:#14765f;font-weight:800}
+.patient-nav-foot{margin-top:auto;border-top:1px solid #edf1f1;padding:13px 8px;color:#9aa8aa;font-size:10px;line-height:1.6}
+.patient-main{min-width:0;max-width:1250px;width:100%;margin:0 auto;padding:27px clamp(15px,3vw,36px) 50px}
+.patient-main>.page-intro{align-items:center}
+.patient-hero{display:flex;align-items:center;justify-content:space-between;gap:15px;padding:22px 24px;margin:15px 0;border-radius:15px;background:linear-gradient(115deg,#103c40,#176d5b);color:#fff;box-shadow:0 10px 30px #124c3a14}
+.patient-hero small{font-size:10px;letter-spacing:1.2px;color:#b0d9cf}
+.patient-hero h2{font:800 24px Manrope;margin:7px 0}
+.patient-hero p{margin:0;color:#c1ddd7;font-size:12px}
+.patient-hero-mark{width:58px;height:58px;display:grid;place-items:center;border-radius:17px;background:#ffffff19;color:#d5f5e9}
+.patient-main .stats{gap:11px}
+.patient-main .stat{padding:14px}
+.patient-main .stat h2{font-size:21px}
+.patient-main .portal-grid{margin-top:14px}
+.patient-main .panel,.patient-main .feature-card{box-shadow:0 3px 14px #163e3605}
+.profile-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:14px}
+.profile-list>div{display:flex;flex-direction:column;gap:6px;padding:13px;border:1px solid #e8eeee;border-radius:9px;background:#fbfdfd}
+.profile-list small{font-size:10px;color:#8b9da0}
+.profile-list b{font-size:12px;color:#425c60;overflow-wrap:anywhere}
+.report-item{padding:13px 0;border-top:1px solid #edf1f2}
+.report-item small{display:block;margin-top:4px;color:#8b9aa0;font-size:10px}
+.report-item p{margin:9px 0 0;color:#60747b;font-size:12px;line-height:1.6;white-space:pre-wrap}
+
+@media(max-width:900px){.analytics-grid{grid-template-columns:1fr}.patient-portal-layout{grid-template-columns:1fr}.patient-nav{position:relative;top:auto;height:auto;display:flex;flex-direction:row;overflow-x:auto;padding:9px 12px;border-right:0;border-bottom:1px solid #e7edef;white-space:nowrap}.patient-nav-title,.patient-nav-foot{display:none}.patient-nav-item{flex:0 0 auto}.patient-main{padding-top:19px}}
+@media(max-width:650px){.page-intro{flex-direction:column;align-items:stretch}.page-intro h1{font-size:22px}.page-intro>.primary,.page-intro>.secondary{align-self:flex-start}.payment-proof-row{align-items:flex-start;flex-wrap:wrap}.payment-proof-row .grow{flex:1 1 calc(100% - 52px)}.payment-proof-row button{flex:1}.copilot-input{grid-template-columns:1fr}.copilot-input .primary{width:100%}.copilot-message{max-width:100%}.forecast-stat-grid{grid-template-columns:1fr}.profile-list{grid-template-columns:1fr}.patient-hero{padding:17px}.patient-hero h2{font-size:20px}}
+
+/* vNext: fixed viewport sidebar with independently scrollable navigation */
+.sidebar{position:sticky;top:0;height:100vh;max-height:100vh;min-height:0;overflow:hidden;display:flex;flex-direction:column}
+.sidebar-navigation{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;padding:0 3px 6px 0;scrollbar-width:thin;scrollbar-color:#42636b transparent}
+.sidebar-navigation .nav{width:100%;flex:0 0 auto}
+.sidebar>.side-bottom{flex:0 0 auto}
+@media(max-width:650px){.sidebar{position:fixed;inset:0 auto 0 0;width:255px;height:100vh;max-height:100vh;transform:translateX(-100%);transition:transform .2s ease;z-index:20;box-shadow:8px 0 30px #0002}.sidebar.open{transform:translateX(0)}.sidebar-navigation{min-height:0}}

@@ -40,6 +40,9 @@ export function buildPatientPortalView(rows, patientId) {
     documents: ownRows
       .filter(row => row.type === 'documentReview')
       .map(row => ({ id: row.data.id, documentType: row.data.documentType, sourceName: row.data.sourceName, summary: row.data.summary, status: row.data.status, createdAt: row.data.createdAt })),
+    payments: ownRows
+      .filter(row => row.type === 'paymentProof')
+      .map(row => ({ id: row.data.id, amount: row.data.amount, method: row.data.method, reference: row.data.reference, status: row.data.status, createdAt: row.data.createdAt, fileName: row.data.fileName })),
   };
 }
 

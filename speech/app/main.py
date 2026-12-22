@@ -16,6 +16,7 @@ import tempfile
 import ctypes
 from pathlib import Path
 from typing import Optional
+from app.transcription_config import build_transcription_config
 import av
 import numpy as np
 import soundfile as sf
@@ -97,6 +98,7 @@ def load_whisper_model() -> None:
         logger.exception("Could not load faster-whisper model")
 
 
+
 def load_speaker_model():
     global speaker_model, speaker_model_error
     if speaker_model is not None:
@@ -172,6 +174,7 @@ def health():
     return {
         "ok": whisper_model is not None and decoder_compatible,
         "model": MODEL_NAME,
+        "transcription_mode": "multilingual-per-VAD-segment" if "urdu-sukhan" not in MODEL_NAME.lower() else "Urdu-English-specialist",
         "device": DEVICE,
         "compute_type": COMPUTE_TYPE,
         "error": whisper_model_error or compatibility_error,
@@ -395,36 +398,19 @@ async def transcribe(
         temp_dir, normalized, samples, duration = normalize_audio(data, audio.filename or "recording.webm", audio.content_type)
         enrollment_file = embedding_file_for(x_carepilot_doctor_id)
         requested_language = (language or "mixed").strip().lower()
-        mixed_mode = requested_language in ("mixed", "multilingual", "code-switch")
-        language_code = None if mixed_mode or requested_language in ("", "auto", "detect") else requested_language
-        if language_code not in (None, "ur", "en"):
-            raise HTTPException(status_code=400, detail="Unsupported transcription language. Choose mixed Urdu-English, Urdu, English, or auto-detect.")
-        # Standard Whisper detects a dominant language for each finalized audio
-        # clip; it does not guarantee word-level code-switch detection. An
-        # optional Urdu-English fine-tune can preserve code-switching better.
-        # Urdu Sukhan is opt-in only because its published weights are gated and
-        # licensed CC BY-NC 4.0; use it only after access and usage rights are approved.
         specialized_codeswitch_model = "urdu-sukhan-asr-v1" in MODEL_NAME.lower()
-        if mixed_mode and specialized_codeswitch_model:
-            # The specialist is trained on Urdu-led mixed speech and its model
-            # card recommends selecting Urdu to retain English spans in mixed clips.
-            language_code = "ur"
-        mixed_prompt = (
-            "A Pakistani clinic conversation with code-switching between Urdu and English. "
-            "Medical terms, medicine names, numbers and units may be spoken in English. "
-            "Keep the words as spoken; do not translate or summarize."
-        ) if mixed_mode else None
+        try:
+            transcription_config = build_transcription_config(requested_language, specialized_codeswitch_model)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        mixed_mode = transcription_config.pop("mixed_mode")
+        auto_detect_mode = transcription_config.pop("auto_detect_mode")
+        # faster-whisper 1.1.1 only detects a fresh language token for each
+        # generated VAD chunk when multilingual=True. VAD is therefore enabled
+        # with five-second chunks in mixed mode, rather than one language for
+        # the whole short MediaRecorder clip.
         segments_iter, info = whisper_model.transcribe(
-            str(normalized), language=language_code, task="transcribe",
-            multilingual=(mixed_mode and not specialized_codeswitch_model),
-            initial_prompt=mixed_prompt,
-            beam_size=5 if final or specialized_codeswitch_model else 3,
-            # The specialist's published guidance warns VAD may drop faint
-            # English after Urdu; disable it for that model, otherwise retain VAD.
-            vad_filter=not specialized_codeswitch_model,
-            condition_on_previous_text=not specialized_codeswitch_model,
-            temperature=0.0,
-            word_timestamps=False,
+            str(normalized), task="transcribe", initial_prompt=None, **transcription_config,
         )
         output_segments = []
         for segment in segments_iter:
@@ -447,7 +433,7 @@ async def transcribe(
             "segments": output_segments,
             "language": getattr(info, "language", None),
             "language_probability": round(float(getattr(info, "language_probability", 0) or 0), 4),
-            "language_mode": ("urdu-english-code-switch-model" if specialized_codeswitch_model and mixed_mode else "mixed-clip-language-autodetect" if mixed_mode else (requested_language or "auto")),
+            "language_mode": ("urdu-english-code-switch-model" if specialized_codeswitch_model and mixed_mode else "multilingual-code-switch" if mixed_mode else "auto-detect-per-clip" if auto_detect_mode else (requested_language or "auto")),
             "duration_seconds": round(duration, 2),
             "final": final,
             "model": MODEL_NAME,
